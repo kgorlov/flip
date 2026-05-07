@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="FLIP RADAR">
+  <rect width="128" height="128" rx="26" fill="#071014"/>
+  <path d="M18 82C34 42 58 24 110 18" fill="none" stroke="#20f59a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M21 97C45 82 71 72 110 72" fill="none" stroke="#2ea8ff" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="68" cy="62" r="18" fill="none" stroke="#f6d650" stroke-width="8"/>
+  <path d="M52 64h32M68 48v32" stroke="#ff4d6d" stroke-width="7" stroke-linecap="round"/>
+</svg>
