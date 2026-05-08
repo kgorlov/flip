@@ -9,20 +9,46 @@ export const DEFAULT_SANDBOX_TRADING_SETTINGS: SandboxTradingSettings = {
   defaultNotionalUsdt: 500,
   maxNotionalUsdt: 2_500,
   feeBps: 10,
+  manualFeesEnabled: false,
   slippageBps: 4,
-  minFinalScore: 55,
+  minFinalScore: 50,
   rejectHighRisk: true,
   autoFlipEnabled: false,
-  autoFlipCooldownMs: 12_000,
+  autoFlipSessionStartedAt: 0,
+  autoFlipCooldownMs: 5000,
   autoFlipMaxTradesPerCycle: 1,
-  autoFlipMinNetEdgePercent: 0.35,
-  autoFlipMinConfidence: 62,
-  autoFlipMinRiskReward: 0.75
+  autoFlipMinNetEdgePercent: 0.08,
+  autoFlipMinConfidence: 50,
+  autoFlipMinRiskReward: 0.35,
+  autoFlipMinLiquidityScore: 45,
+  autoFlipMinActivityScore: 45,
+  autoFlipMinPersistenceMs: 900,
+  autoFlipMaxQuoteAgeMs: 8000,
+  autoFlipProfitGuardEnabled: true,
+  autoFlipMinExpectedProfitUsdt: 0.08,
+  autoFlipMaxDrawdownUsdt: 75,
+  autoFlipStopAfterLossStreak: 3
 };
 
 const SANDBOX_KEY = 'flipRadar.sandboxTrading';
 
 const hasLocalStorage = (): boolean => typeof localStorage !== 'undefined';
+
+const normalizeSettings = (storedSettings?: Partial<SandboxTradingSettings>): SandboxTradingSettings => {
+  const settings = { ...DEFAULT_SANDBOX_TRADING_SETTINGS, ...storedSettings };
+  const isLegacyAutoFlipSettings =
+    Boolean(storedSettings) &&
+    !('autoFlipMinLiquidityScore' in storedSettings) &&
+    !('autoFlipProfitGuardEnabled' in storedSettings);
+
+  if (isLegacyAutoFlipSettings) {
+    if (settings.autoFlipMinNetEdgePercent === 0.35) settings.autoFlipMinNetEdgePercent = 0.12;
+    if (settings.autoFlipMinConfidence === 62) settings.autoFlipMinConfidence = 55;
+    if (settings.autoFlipMinRiskReward === 0.75) settings.autoFlipMinRiskReward = 0.55;
+  }
+
+  return settings;
+};
 
 export const sandboxTradingStorage = {
   async load(): Promise<SandboxTradingStateSnapshot> {
@@ -35,7 +61,7 @@ export const sandboxTradingStorage = {
     const stored = await secureStorage.get<Partial<SandboxTradingStateSnapshot> | undefined>(SANDBOX_KEY, undefined);
     if (stored) {
       return {
-        settings: { ...DEFAULT_SANDBOX_TRADING_SETTINGS, ...stored.settings },
+        settings: normalizeSettings(stored.settings),
         trades: stored.trades ?? [],
         positions: stored.positions ?? []
       };
@@ -46,7 +72,7 @@ export const sandboxTradingStorage = {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<SandboxTradingStateSnapshot>;
         return {
-          settings: { ...DEFAULT_SANDBOX_TRADING_SETTINGS, ...parsed.settings },
+          settings: normalizeSettings(parsed.settings),
           trades: parsed.trades ?? [],
           positions: parsed.positions ?? []
         };

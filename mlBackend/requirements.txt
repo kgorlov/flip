@@ -1,0 +1,10 @@
+pandas
+polars
+numpy
+scikit-learn
+lightgbm
+xgboost
+fastapi
+uvicorn
+joblib
+pyyaml

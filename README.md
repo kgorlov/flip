@@ -2,7 +2,7 @@
 
 Realtime Binance/MEXC crypto spread scanner packaged as a Chrome Extension Manifest V3 app.
 
-FLIP RADAR is not an auto-trading bot, wallet, MetaMask integration, DEX system, withdrawal tool, or custodial product. It is a scanner and analytics dashboard for short-lived spot spread opportunities.
+FLIP RADAR currently does not submit real exchange orders, manage wallets, interact with MetaMask, call withdrawals, or custody funds. The live execution surface is intentionally disabled; Auto Flip runs as a sandbox/paper engine over current market data.
 
 The Sandbox page provides paper trading only. It simulates two-leg flip execution, fees, slippage, partial fills, rejects, and PnL locally. It never sends exchange orders.
 
@@ -115,16 +115,20 @@ FLIP RADAR includes operator tooling commonly expected from stronger arbitrage b
 - Breakeven spread: minimum spread needed before a flip is worth watching.
 - Confidence score: combines final score, liquidity, activity, persistence, momentum, and risk.
 - Reason/blocker lists: explains why an opportunity is executable, watch-only, or rejected.
-- Alert center: local in-app alerts based on net edge, confidence, score, liquidity, and risk rules.
-- Cooldowns: prevents repeated alerts for the same opportunity.
-- Sandbox Auto Flip: optional paper-only loop that refreshes current scanner data, checks net edge/confidence/risk-reward, then records simulated flips.
+- Cooldowns: prevents repeated Auto Flip entries on the same symbol.
+- Sandbox Auto Flip: optional paper-only loop that refreshes current scanner data, checks net edge, expected profit, confidence, liquidity, activity, persistence, quote age, risk/reward, cooldown, drawdown and loss streak, then records simulated flips.
 - Manual sandbox trading: choose any live tracked coin and open/close paper LONG or SHORT positions with margin, leverage, TP/SL and live unrealized PnL.
+- Manual block Auto Flip controls: use simple ON/OFF controls for the recurring paper AutoFlip loop.
+- App-level Auto Flip runtime: paper AutoFlip is mounted at the app level, not inside the Sandbox page, so it keeps scanning the latest live snapshot while the extension UI is open.
+- Market auto-tune: Settings can derive paper AutoFlip rules from current live market conditions, including average spread, activity, liquidity and high-risk rate.
+- Rule-based Auto Flip ranking: deterministic candidate scoring prioritizes 0-fee routes, positive net edge, high confidence, healthy liquidity/activity, spread persistence, momentum, and usable leverage.
+- Profit guard: Auto Flip forward-testing only accepts candidates above a minimum expected USDT edge and pauses when the paper ledger hits configured drawdown or loss-streak limits.
 - Configurable sandbox hotkeys: assign keyboard shortcuts for paper LONG, paper SHORT, close all paper positions, and live chart auto-follow.
 - Custom dashboard layout: drag widgets by their handle, hide noisy panels, restore hidden widgets from the Layout bar, and reset the saved layout.
 - Sandbox market view: selected manual coin shows Binance/MEXC orderbooks plus a live divergence chart with Binance, MEXC and gap lines.
 - TP/SL planner: highlights take-profit and stop-loss spread levels with plus/minus markers for manual review and sandbox execution.
-- Exchange orderbooks: Opportunity details show Binance and MEXC bid/ask ladders from the current in-memory depth snapshot.
-- Financial result: details include gross spread, execution costs, net edge, expected sandbox PnL, TP/SL result and risk/reward.
+- Exchange orderbooks: the Sandbox market panel shows Binance and MEXC bid/ask ladders from the current in-memory depth snapshot.
+- Financial result: Sandbox summary cards show equity, net PnL, AutoFlip PnL, win rate and open positions without showing the old execution queue or trade ledger.
 
 These features do not submit real orders.
 
@@ -134,6 +138,91 @@ Fee and leverage data is intentionally configurable. Public fee/leverage data ca
 
 Mock mode is available in Settings and generates realtime synthetic Binance/MEXC market events through the same scanner pipeline. This is useful for UI checks without live exchange connectivity.
 
+## ML Scoring
+
+FLIP RADAR includes an optional local ML scoring layer. It predicts opportunity quality only:
+
+- probability that the spread survives another 1-3 seconds
+- probability that the opportunity remains executable
+- probability that the spread collapses
+- short-horizon quality score for ranking
+
+It does not predict buy/sell direction, guaranteed profit, or a trading signal. ML cannot trigger Auto Flip by itself and cannot override Risk Engine rejection. If risk is `HIGH`, orderbook health is `BAD`, or the rule layer rejects the candidate, ML can only lower or annotate the score.
+
+ML scoring is combined as:
+
+```ts
+combinedScore = ruleBasedScore * ruleWeight + modelScore * mlWeight - riskPenalty
+```
+
+Defaults are `0.7` rule weight and `0.3` ML weight. If the model server is unavailable, FLIP RADAR falls back gracefully to rule/mock scoring and the scanner continues normally.
+
+## Dataset Recording
+
+Dataset recording is explicit and local. Use the `ML` page:
+
+- Start Recording
+- Stop Recording
+- Export JSONL
+- Export CSV
+- Clear Dataset
+- Test Model Server
+
+Rows are stored locally as market snapshots with spread, orderbook, liquidity, activity, momentum, latency, risk and final rule score fields. JSONL is used for development, CSV export is available, and the record schema is Parquet-ready for a later backend pipeline.
+
+No cloud upload is enabled by default.
+
+## ML Backend
+
+The backend lives in `mlBackend/` and runs locally.
+
+```bash
+cd mlBackend
+python -m venv .venv
+```
+
+Windows:
+
+```bash
+.venv\Scripts\activate
+```
+
+Linux/macOS:
+
+```bash
+source .venv/bin/activate
+```
+
+Install and train:
+
+```bash
+pip install -r requirements.txt
+python train.py --dataset ../data/dataset.jsonl
+```
+
+Run model server:
+
+```bash
+python model_server.py
+```
+
+Server endpoints:
+
+- `GET http://localhost:8765/health`
+- `POST http://localhost:8765/predict`
+
+Training uses a time-based train/test split, not random split. This matters because market data is temporal; random split leaks future regimes into train data and creates lookahead bias. The training script builds labels from future horizons, trains Logistic Regression and Random Forest baselines, then trains LightGBM as the main model and XGBoost as an optional model. Metrics include accuracy, precision, recall, F1, ROC-AUC and precision@topK.
+
+Backtest:
+
+```bash
+python backtest.py --dataset ../data/dataset.jsonl --model models/flip_model.joblib
+```
+
+Backtest compares rule-only ranking with ML-assisted ranking and prints accepted/rejected opportunities, precision, false positives, false negatives, average spread, average opportunity lifetime and estimated edge.
+
+Why not real auto trading yet: before any live execution, the system needs execution adapters, exchange-specific order validation, kill switch, idempotency keys, balance/risk limits, account-tier fee validation, reconciliation, and a long paper-forward test. The current ML layer is only a ranking and quality-prediction layer.
+
 ## Sandbox Trading
 
 Sandbox trading is a local paper-trading layer:
@@ -142,9 +231,9 @@ Sandbox trading is a local paper-trading layer:
 - no private API trading calls
 - no account balances
 - no withdrawals
-- no auto execution
+- no real exchange execution
 
-Paper trades use the currently visible opportunity, select the buy/sell exchange from the opportunity direction, and simulate:
+AutoFlip paper trades use current live scanner candidates, select the buy/sell exchange from the opportunity direction, and simulate:
 
 - notional cap
 - execution fees in bps
@@ -154,7 +243,19 @@ Paper trades use the currently visible opportunity, select the buy/sell exchange
 - gross and net PnL
 - rejected trades when score/risk rules fail
 
-The Sandbox ledger persists in Chrome/local storage and can be cleared from the UI.
+Paper results persist in Chrome/local storage for PnL, guard state and training, but the old Paper execution queue and Paper trade ledger are hidden from the Sandbox UI.
+
+Auto Flip can run against the live market feed while still remaining paper-only. The current engine is deterministic rather than ML-based: it ranks by net edge after fees/slippage/risk buffer, confidence, liquidity, activity, persistence, 0-fee priority and cooldown. Profit guard pauses the loop on configured drawdown or loss streak. This cannot guarantee real or simulated profit.
+
+Sandbox rules live in Settings, not on the Sandbox trading surface. Use Settings -> Sandbox rules to adjust notional, fees, slippage, cooldown, minimum net edge, confidence, liquidity/activity thresholds, persistence, quote age and profit guard. The `Auto-tune market` button reads the current live scanner snapshot and updates both scanner filters and paper AutoFlip rules: min spread, activity, liquidity, trades/min, volume, scan interval, persistence, slippage, notional sizing, cooldown and profit guard. Auto-tune applies a defensive, balanced or aggressive paper profile. It never enables real exchange execution.
+
+When AutoFlip is switched `ON`, FLIP RADAR starts a fresh paper session, applies a profit-seeking sandbox profile, and immediately runs a warmup scan. Old AutoFlip losses no longer block a new session. The profile lowers soft gates such as final score, confidence, liquidity/activity, persistence and cooldown so the sandbox can open paper flips when a positive net edge exists. Hard gates remain: high execution risk, bad orderbook health and spread below fee/slippage breakeven are still rejected.
+
+Manual LONG/SHORT paper positions do not charge fees by default, so opening and closing at the same mark price leaves equity unchanged. Enable `Manual fees` in Settings when you want manual positions to include entry and exit fee simulation. AutoFlip/two-leg flip simulations still include their configured execution costs.
+
+The `Train AutoFlip` button learns from filled AutoFlip paper trades. It adjusts paper notional, cooldown, minimum edge, confidence, liquidity, activity, persistence, expected profit and profit-guard limits from actual sandbox PnL, win rate, profit factor, drawdown and loss streak. It also ranks symbols as HOT/NEUTRAL/COLD, boosts hot symbols and blocks repeatedly losing symbols from automatic paper ranking. This is still paper-only optimization and does not promise profit.
+
+When `Start auto` is pressed in Sandbox, FLIP RADAR now applies a live market auto-tune before enabling the loop. AutoFlip reads both filtered scanner opportunities and live market rows, so paper mode can still diagnose and trade a candidate when the main opportunity table is empty because scanner filters are too strict. Blocked candidates show their main blocker reason in the AutoFlip panel.
 
 Default sandbox hotkeys:
 

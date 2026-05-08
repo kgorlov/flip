@@ -47,7 +47,7 @@ export const analyzeOpportunityEdge = (
   if (opportunity.estimatedExecutionRisk === 'HIGH') blockers.push('Execution risk is high');
   if (opportunity.orderbookHealth === 'BAD') blockers.push('Orderbook health is bad');
   if (confidenceScore < 45) blockers.push('Confidence score is weak');
-  if (opportunity.spreadPersistenceMs < 1500) blockers.push('Spread has not persisted long enough');
+  if (opportunity.spreadPersistenceMs < settings.autoFlipMinPersistenceMs) blockers.push('Spread has not persisted long enough');
 
   if (netEdgePercent > 0) reasons.push(`Net edge ${netEdgePercent.toFixed(2)}% after costs`);
   if (confidenceScore >= 70) reasons.push('Strong confidence stack');

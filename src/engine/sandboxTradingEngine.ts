@@ -41,6 +41,11 @@ const takeProfitPriceFor = (entryPrice: number, side: SandboxManualPosition['sid
 const stopLossPriceFor = (entryPrice: number, side: SandboxManualPosition['side'], stopLossPercent: number): number =>
   side === 'LONG' ? entryPrice * (1 - stopLossPercent / 100) : entryPrice * (1 + stopLossPercent / 100);
 
+const manualFeeUsdt = (positionNotionalUsdt: number, settings: SandboxTradingSettings): number =>
+  settings.manualFeesEnabled ? positionNotionalUsdt * (settings.feeBps / 10_000) : 0;
+
+const cleanZero = (value: number): number => (Object.is(value, -0) ? 0 : value);
+
 const markManualPosition = (
   position: SandboxManualPosition,
   currentPrice: number,
@@ -48,9 +53,9 @@ const markManualPosition = (
   now = Date.now(),
   closing = false
 ): SandboxManualPosition => {
-  const grossPnlUsdt = (currentPrice - position.entryPrice) * position.baseQuantity * sideMultiplier(position.side);
-  const exitFeeUsdt = closing ? position.positionNotionalUsdt * (settings.feeBps / 10_000) : 0;
-  const netPnlUsdt = grossPnlUsdt - position.entryFeeUsdt - exitFeeUsdt;
+  const grossPnlUsdt = cleanZero((currentPrice - position.entryPrice) * position.baseQuantity * sideMultiplier(position.side));
+  const exitFeeUsdt = closing ? manualFeeUsdt(position.positionNotionalUsdt, settings) : 0;
+  const netPnlUsdt = cleanZero(grossPnlUsdt - position.entryFeeUsdt - exitFeeUsdt);
   return {
     ...position,
     currentPrice,
@@ -70,17 +75,23 @@ const rejectTrade = (
   sourceMode: 'LIVE' | 'MOCK',
   trigger: SandboxTradeTrigger,
   now: number,
-  reason: string
+  reason: string,
+  requestedNotionalOverrideUsdt?: number
 ): SandboxTrade => {
   const { buyExchange, sellExchange } = exchangesForDirection(opportunity.direction);
   const exitStrategy = analyzeExitStrategy(opportunity, settings);
+  const requestedNotionalUsdt = clamp(
+    requestedNotionalOverrideUsdt ?? settings.defaultNotionalUsdt,
+    0,
+    settings.maxNotionalUsdt
+  );
   return {
     id: crypto.randomUUID(),
     opportunityId: opportunity.id,
     symbol: opportunity.symbol,
     direction: opportunity.direction,
     status: 'REJECTED',
-    requestedNotionalUsdt: Math.min(settings.defaultNotionalUsdt, settings.maxNotionalUsdt),
+    requestedNotionalUsdt,
     filledNotionalUsdt: 0,
     filledBaseQuantity: 0,
     buyExchange,
@@ -116,19 +127,24 @@ export const simulateSandboxTrade = (
   settings: SandboxTradingSettings,
   sourceMode: 'LIVE' | 'MOCK',
   trigger: SandboxTradeTrigger = 'MANUAL',
-  now = Date.now()
+  now = Date.now(),
+  requestedNotionalOverrideUsdt?: number
 ): SandboxTrade => {
   if (settings.rejectHighRisk && opportunity.estimatedExecutionRisk === 'HIGH') {
-    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'High execution risk rejected by sandbox rules');
+    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'High execution risk rejected by sandbox rules', requestedNotionalOverrideUsdt);
   }
 
   if (opportunity.finalScore < settings.minFinalScore) {
-    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'Final score below sandbox minimum');
+    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'Final score below sandbox minimum', requestedNotionalOverrideUsdt);
   }
 
-  const requestedNotionalUsdt = Math.max(0, Math.min(settings.defaultNotionalUsdt, settings.maxNotionalUsdt));
+  const requestedNotionalUsdt = clamp(
+    requestedNotionalOverrideUsdt ?? settings.defaultNotionalUsdt,
+    0,
+    settings.maxNotionalUsdt
+  );
   if (requestedNotionalUsdt <= 0) {
-    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'Requested notional is zero');
+    return rejectTrade(opportunity, settings, sourceMode, trigger, now, 'Requested notional is zero', requestedNotionalOverrideUsdt);
   }
 
   const { buyExchange, sellExchange } = exchangesForDirection(opportunity.direction);
@@ -196,10 +212,12 @@ export const openManualSandboxPosition = (
 ): SandboxManualPosition => {
   const entryPrice = Math.max(0.000001, input.markPrice);
   const marginUsdt = clamp(input.marginUsdt, 0, settings.maxNotionalUsdt);
-  const leverage = Math.floor(clamp(input.leverage, 1, 125));
-  const positionNotionalUsdt = marginUsdt * leverage;
+  const requestedLeverage = Math.floor(clamp(input.leverage, 1, 125));
+  const requestedNotionalUsdt = marginUsdt * requestedLeverage;
+  const positionNotionalUsdt = clamp(requestedNotionalUsdt, 0, settings.maxNotionalUsdt);
+  const leverage = safeDiv(positionNotionalUsdt, marginUsdt, 1);
   const baseQuantity = safeDiv(positionNotionalUsdt, entryPrice);
-  const entryFeeUsdt = positionNotionalUsdt * (settings.feeBps / 10_000);
+  const entryFeeUsdt = manualFeeUsdt(positionNotionalUsdt, settings);
   const position: SandboxManualPosition = {
     id: crypto.randomUUID(),
     symbol: input.symbol,

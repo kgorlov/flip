@@ -12,15 +12,25 @@ export interface SandboxTradingSettings {
   defaultNotionalUsdt: number;
   maxNotionalUsdt: number;
   feeBps: number;
+  manualFeesEnabled: boolean;
   slippageBps: number;
   minFinalScore: number;
   rejectHighRisk: boolean;
   autoFlipEnabled: boolean;
+  autoFlipSessionStartedAt: number;
   autoFlipCooldownMs: number;
   autoFlipMaxTradesPerCycle: number;
   autoFlipMinNetEdgePercent: number;
   autoFlipMinConfidence: number;
   autoFlipMinRiskReward: number;
+  autoFlipMinLiquidityScore: number;
+  autoFlipMinActivityScore: number;
+  autoFlipMinPersistenceMs: number;
+  autoFlipMaxQuoteAgeMs: number;
+  autoFlipProfitGuardEnabled: boolean;
+  autoFlipMinExpectedProfitUsdt: number;
+  autoFlipMaxDrawdownUsdt: number;
+  autoFlipStopAfterLossStreak: number;
 }
 
 export interface SandboxTrade {
@@ -57,6 +67,10 @@ export interface SandboxTrade {
   rejectReason?: string;
   sourceMode: 'LIVE' | 'MOCK';
   createdAt: number;
+  autoFlipPriorityScore?: number;
+  expectedNetEdgePercent?: number;
+  breakevenSpreadPercent?: number;
+  autoFlipReason?: string;
 }
 
 export interface SandboxManualPosition {

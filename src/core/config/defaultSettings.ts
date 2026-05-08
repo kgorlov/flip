@@ -13,6 +13,13 @@ export interface ScannerSettings {
   persistenceThresholdMs: number;
   mockMode: boolean;
   symbols: string[];
+  mlEnabled: boolean;
+  mlServerUrl: string;
+  recordDataset: boolean;
+  labelHorizonMs: 1000 | 2000 | 3000;
+  mlWeight: number;
+  ruleWeight: number;
+  minMlConfidence: number;
 }
 
 export const DEFAULT_SCAN_SYMBOLS = [
@@ -54,5 +61,12 @@ export const DEFAULT_SETTINGS: ScannerSettings = {
   maxDisplayedOpportunities: 50,
   persistenceThresholdMs: DEFAULT_FILTER_THRESHOLDS.persistenceThresholdMs,
   mockMode: false,
-  symbols: DEFAULT_SCAN_SYMBOLS
+  symbols: DEFAULT_SCAN_SYMBOLS,
+  mlEnabled: false,
+  mlServerUrl: 'http://localhost:8765',
+  recordDataset: false,
+  labelHorizonMs: 2000,
+  mlWeight: 0.3,
+  ruleWeight: 0.7,
+  minMlConfidence: 0.6
 };

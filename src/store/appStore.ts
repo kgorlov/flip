@@ -4,8 +4,7 @@ export type AppPage =
   | 'dashboard'
   | 'opportunities'
   | 'markets'
-  | 'details'
-  | 'alerts'
+  | 'ml'
   | 'sandbox'
   | 'settings'
   | 'profiles';
@@ -21,5 +20,5 @@ export const useAppStore = create<AppStore>((set) => ({
   page: 'dashboard',
   selectedOpportunityId: undefined,
   setPage: (page) => set({ page }),
-  selectOpportunity: (selectedOpportunityId) => set({ selectedOpportunityId, page: 'details' })
+  selectOpportunity: (selectedOpportunityId) => set({ selectedOpportunityId, page: 'sandbox' })
 }));

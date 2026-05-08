@@ -1,13 +1,13 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { BarChart3, BellRing, FlaskConical, LayoutDashboard, ListFilter, Radar, Settings, UserRoundSearch } from 'lucide-react';
+import { BarChart3, BrainCircuit, FlaskConical, LayoutDashboard, ListFilter, Radar, Settings, UserRoundSearch } from 'lucide-react';
 import { useEffect } from 'react';
 import { type AppPage, useAppStore } from '../store/appStore';
 import { useMarketStore } from '../store/marketStore';
+import AutoFlipRuntime from './components/AutoFlipRuntime';
 import DashboardPage from './pages/DashboardPage';
-import AlertsPage from './pages/AlertsPage';
 import MarketsPage from './pages/MarketsPage';
+import MLPage from './pages/MLPage';
 import OpportunitiesPage from './pages/OpportunitiesPage';
-import OpportunityDetailsPage from './pages/OpportunityDetailsPage';
 import ProfilesPage from './pages/ProfilesPage';
 import SandboxPage from './pages/SandboxPage';
 import SettingsPage from './pages/SettingsPage';
@@ -16,8 +16,7 @@ const navItems: Array<{ page: AppPage; label: string; icon: typeof LayoutDashboa
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { page: 'opportunities', label: 'Opportunities', icon: ListFilter },
   { page: 'markets', label: 'Markets', icon: BarChart3 },
-  { page: 'details', label: 'Details', icon: Radar },
-  { page: 'alerts', label: 'Alerts', icon: BellRing },
+  { page: 'ml', label: 'ML', icon: BrainCircuit },
   { page: 'sandbox', label: 'Sandbox', icon: FlaskConical },
   { page: 'settings', label: 'Settings', icon: Settings },
   { page: 'profiles', label: 'Profiles', icon: UserRoundSearch }
@@ -35,6 +34,7 @@ export default function App() {
 
   return (
     <div className="terminal-grid flex h-screen min-h-[760px] w-[1180px] overflow-hidden bg-radar-bg text-slate-100">
+      <AutoFlipRuntime />
       <aside className="flex w-[220px] flex-col border-r border-white/10 bg-black/20 p-4">
         <div className="mb-8 flex items-center gap-3">
           <div className="grid h-11 w-11 place-items-center rounded-lg border border-radar-green/30 bg-radar-green/10 text-radar-green shadow-neon">
@@ -88,8 +88,7 @@ export default function App() {
             {page === 'dashboard' && <DashboardPage />}
             {page === 'opportunities' && <OpportunitiesPage />}
             {page === 'markets' && <MarketsPage />}
-            {page === 'details' && <OpportunityDetailsPage />}
-            {page === 'alerts' && <AlertsPage />}
+            {page === 'ml' && <MLPage />}
             {page === 'sandbox' && <SandboxPage />}
             {page === 'settings' && <SettingsPage />}
             {page === 'profiles' && <ProfilesPage />}

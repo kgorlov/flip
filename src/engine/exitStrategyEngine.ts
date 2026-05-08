@@ -83,15 +83,3 @@ export const analyzeExitStrategy = (
         : 'Spread is not covering execution cost buffer yet'
   };
 };
-
-export const isAutoFlipCandidate = (
-  opportunity: Opportunity,
-  settings: SandboxTradingSettings
-): boolean => {
-  const strategy = analyzeExitStrategy(opportunity, settings);
-  if (!settings.autoFlipEnabled) return false;
-  if (settings.rejectHighRisk && opportunity.estimatedExecutionRisk === 'HIGH') return false;
-  if (opportunity.finalScore < settings.minFinalScore) return false;
-  if (strategy.expectedNetEdgePercent < settings.autoFlipMinNetEdgePercent) return false;
-  return strategy.confidence >= settings.autoFlipMinConfidence && strategy.riskReward >= settings.autoFlipMinRiskReward;
-};

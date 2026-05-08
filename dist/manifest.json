@@ -32,6 +32,7 @@
     "https://api3.binance.com/*",
     "https://api.mexc.com/*",
     "https://contract.mexc.com/*",
+    "http://localhost:8765/*",
     "wss://stream.binance.com/*",
     "wss://wbs-api.mexc.com/*"
   ]

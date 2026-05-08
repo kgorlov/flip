@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Opportunity } from '../core/types/opportunity';
 import { DEFAULT_SANDBOX_TRADING_SETTINGS } from '../core/storage/sandboxTradingStorage';
+import { deriveProfitSeekingAutoFlipPatch } from '../engine/autoFlipSettingsEngine';
 import {
   calculateSandboxSummary,
+  closeManualSandboxPosition,
+  openManualSandboxPosition,
   simulateSandboxTrade
 } from '../engine/sandboxTradingEngine';
 
@@ -51,6 +54,30 @@ describe('sandboxTradingEngine', () => {
     expect(trade.rejectReason).toContain('High execution risk');
   });
 
+  it('allows high-risk paper AutoFlip attempts in exploratory sandbox mode', () => {
+    const settings = {
+      ...DEFAULT_SANDBOX_TRADING_SETTINGS,
+      ...deriveProfitSeekingAutoFlipPatch(DEFAULT_SANDBOX_TRADING_SETTINGS, 50)
+    };
+    const trade = simulateSandboxTrade(
+      {
+        ...baseOpportunity,
+        spreadPercent: 0.1,
+        finalScore: 5,
+        liquidityScore: 10,
+        orderbookHealth: 'BAD',
+        estimatedExecutionRisk: 'HIGH'
+      },
+      settings,
+      'MOCK',
+      'AUTO_FLIP',
+      51
+    );
+
+    expect(trade.status).not.toBe('REJECTED');
+    expect(trade.trigger).toBe('AUTO_FLIP');
+  });
+
   it('uses partial fills when liquidity is weak', () => {
     const trade = simulateSandboxTrade(
       { ...baseOpportunity, liquidityScore: 30, estimatedExecutionRisk: 'MEDIUM' },
@@ -78,5 +105,74 @@ describe('sandboxTradingEngine', () => {
     expect(summary.rejectedCount).toBe(1);
     expect(summary.equityUsdt).toBeGreaterThan(10_000);
     expect(summary.winRate).toBe(100);
+  });
+
+  it('caps manual leveraged positions by notional so close fees cannot drain oversized phantom volume', () => {
+    const settings = { ...DEFAULT_SANDBOX_TRADING_SETTINGS, manualFeesEnabled: true };
+    const position = openManualSandboxPosition(
+      {
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+        marginUsdt: 500,
+        leverage: 20,
+        markPrice: 100,
+        takeProfitPercent: 1.2,
+        stopLossPercent: 0.6,
+        sourceMode: 'LIVE'
+      },
+      settings,
+      20
+    );
+
+    const expectedFeePerLeg =
+      settings.maxNotionalUsdt * (settings.feeBps / 10_000);
+    const closed = closeManualSandboxPosition(position, 100, settings, 21);
+
+    expect(position.positionNotionalUsdt).toBe(settings.maxNotionalUsdt);
+    expect(position.leverage).toBe(5);
+    expect(position.entryFeeUsdt).toBeCloseTo(expectedFeePerLeg);
+    expect(closed.grossPnlUsdt).toBeCloseTo(0);
+    expect(closed.exitFeeUsdt).toBeCloseTo(expectedFeePerLeg);
+    expect(closed.netPnlUsdt).toBeCloseTo(-expectedFeePerLeg * 2);
+  });
+
+  it('does not reduce manual LONG or SHORT equity at unchanged price when manual fees are off', () => {
+    const longPosition = openManualSandboxPosition(
+      {
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+        marginUsdt: 500,
+        leverage: 3,
+        markPrice: 100,
+        takeProfitPercent: 1.2,
+        stopLossPercent: 0.6,
+        sourceMode: 'LIVE'
+      },
+      DEFAULT_SANDBOX_TRADING_SETTINGS,
+      20
+    );
+    const shortPosition = openManualSandboxPosition(
+      {
+        symbol: 'BTCUSDT',
+        side: 'SHORT',
+        marginUsdt: 500,
+        leverage: 3,
+        markPrice: 100,
+        takeProfitPercent: 1.2,
+        stopLossPercent: 0.6,
+        sourceMode: 'LIVE'
+      },
+      DEFAULT_SANDBOX_TRADING_SETTINGS,
+      21
+    );
+    const closedLong = closeManualSandboxPosition(longPosition, 100, DEFAULT_SANDBOX_TRADING_SETTINGS, 22);
+    const closedShort = closeManualSandboxPosition(shortPosition, 100, DEFAULT_SANDBOX_TRADING_SETTINGS, 23);
+    const summary = calculateSandboxSummary([], 10_000, [closedLong, closedShort]);
+
+    expect(longPosition.entryFeeUsdt).toBe(0);
+    expect(shortPosition.entryFeeUsdt).toBe(0);
+    expect(closedLong.netPnlUsdt).toBe(0);
+    expect(closedShort.netPnlUsdt).toBe(0);
+    expect(summary.equityUsdt).toBe(10_000);
   });
 });

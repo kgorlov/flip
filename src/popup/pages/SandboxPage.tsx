@@ -1,22 +1,51 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eraser, FlaskConical, Minus, Play, Plus, Settings2, Target, TrendingDown, TrendingUp, WalletCards, X, Zap } from 'lucide-react';
+import { Eraser, Target, TrendingDown, TrendingUp, WalletCards, X, Zap } from 'lucide-react';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useMarketStore } from '../../store/marketStore';
 import { useSandboxTradingStore } from '../../store/sandboxTradingStore';
-import { formatClockTime, formatCurrency, formatPercent, formatPrice } from '../../core/utils/formatters';
+import { formatClockTime, formatCompact, formatCurrency, formatPercent, formatPrice } from '../../core/utils/formatters';
 import { matchesHotkey, type HotkeySettings } from '../../core/types/hotkeys';
-import type { MarketRow } from '../../core/types/market';
-import type { SandboxManualPosition, SandboxManualSide, SandboxTradingSettings } from '../../core/types/sandboxTrading';
-import { analyzeExitStrategy } from '../../engine/exitStrategyEngine';
+import type { MarketRow, OrderbookLevel, OrderbookSnapshot } from '../../core/types/market';
+import type {
+  SandboxManualPosition,
+  SandboxManualSide,
+  SandboxTrade,
+  SandboxTradingSettings
+} from '../../core/types/sandboxTrading';
+import { selectAutoFlipOpportunities } from '../../engine/autoFlipCandidateEngine';
+import {
+  autoFlipProfitGuardState,
+  buildAutoFlipPlan,
+  rankAutoFlipCandidates,
+  type AutoFlipGuardState,
+  type AutoFlipPlan
+} from '../../engine/autoFlipEngine';
+import { deriveProfitSeekingAutoFlipPatch } from '../../engine/autoFlipSettingsEngine';
+import { deriveSandboxSettingsFromMarket } from '../../engine/sandboxAutoTuneEngine';
+import { useAppStore } from '../../store/appStore';
 import { useHotkeyStore } from '../../store/hotkeyStore';
-import OrderbookLadder from '../components/OrderbookLadder';
-import RiskBadge from '../components/RiskBadge';
+import { useSettingsStore } from '../../store/settingsStore';
 
 const isEditableTarget = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLElement)) return false;
   const tagName = target.tagName.toLowerCase();
   return target.isContentEditable || tagName === 'input' || tagName === 'textarea' || tagName === 'select';
 };
+
+const summarizeTrades = (items: SandboxTrade[]) => {
+  const executable = items.filter((trade) => trade.status !== 'REJECTED');
+  return {
+    count: items.length,
+    rejected: items.length - executable.length,
+    netPnlUsdt: executable.reduce((sum, trade) => sum + trade.netPnlUsdt, 0)
+  };
+};
+
+const formatLeverage = (value: number): string =>
+  `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(2)}x`;
+
+const formatSignedCurrency = (value: number): string =>
+  value > 0 ? `+${formatCurrency(value)}` : formatCurrency(value);
 
 export default function SandboxPage() {
   const snapshot = useMarketStore((state) => state.snapshot);
@@ -27,15 +56,17 @@ export default function SandboxPage() {
   const trades = useSandboxTradingStore((state) => state.trades);
   const positions = useSandboxTradingStore((state) => state.positions);
   const summary = useSandboxTradingStore((state) => state.summary);
-  const executeOpportunity = useSandboxTradingStore((state) => state.executeOpportunity);
   const openManualPosition = useSandboxTradingStore((state) => state.openManualPosition);
   const closeManualPosition = useSandboxTradingStore((state) => state.closeManualPosition);
   const closeAllManualPositions = useSandboxTradingStore((state) => state.closeAllManualPositions);
   const markManualPositions = useSandboxTradingStore((state) => state.markManualPositions);
   const runAutoFlip = useSandboxTradingStore((state) => state.runAutoFlip);
   const updateSettings = useSandboxTradingStore((state) => state.updateSettings);
-  const clearTrades = useSandboxTradingStore((state) => state.clearTrades);
   const clearPositions = useSandboxTradingStore((state) => state.clearPositions);
+  const scannerSettings = useSettingsStore((state) => state.settings);
+  const loadScannerSettings = useSettingsStore((state) => state.load);
+  const saveScannerSettings = useSettingsStore((state) => state.save);
+  const selectedOpportunityId = useAppStore((state) => state.selectedOpportunityId);
   const hotkeySettings = useHotkeyStore((state) => state.settings);
   const hydrateHotkeys = useHotkeyStore((state) => state.hydrate);
   const toggleChartAutoFollow = useHotkeyStore((state) => state.toggleChartAutoFollow);
@@ -55,11 +86,68 @@ export default function SandboxPage() {
     void hydrateHotkeys();
   }, [hydrateHotkeys]);
 
+  useEffect(() => {
+    void loadScannerSettings();
+  }, [loadScannerSettings]);
+
   const tradeSource = snapshot.status.mockMode ? 'MOCK' : 'LIVE';
   const availableSymbols = snapshot.markets.length > 0 ? snapshot.markets.map((market) => market.symbol) : snapshot.status.symbols;
   const selectedSymbol = manualSymbol || availableSymbols[0] || '';
   const selectedMarket = snapshot.markets.find((market) => market.symbol === selectedSymbol);
   const selectedMarkPrice = selectedMarket ? (selectedMarket.binancePrice + selectedMarket.mexcPrice) / 2 : 0;
+  const autoFlipInput = useMemo(
+    () => selectAutoFlipOpportunities(snapshot, settings),
+    [settings, snapshot]
+  );
+  const autoFlipStats = useMemo(() => summarizeTrades(trades.filter((trade) => trade.trigger === 'AUTO_FLIP')), [trades]);
+  const sessionAutoFlipTrades = useMemo(
+    () =>
+      trades.filter(
+        (trade) =>
+          trade.trigger === 'AUTO_FLIP' &&
+          trade.status !== 'REJECTED' &&
+          (settings.autoFlipSessionStartedAt <= 0 || trade.createdAt >= settings.autoFlipSessionStartedAt)
+      ),
+    [settings.autoFlipSessionStartedAt, trades]
+  );
+  const lastAutoFlipTrade = sessionAutoFlipTrades[0];
+  const profitGuard = useMemo(() => autoFlipProfitGuardState(trades, settings), [settings, trades]);
+  const autoFlipPlans = useMemo(
+    () => rankAutoFlipCandidates(autoFlipInput, settings, trades, {}, false).slice(0, 5),
+    [autoFlipInput, settings, trades]
+  );
+  const blockedAutoFlipPlans = useMemo(
+    () =>
+      autoFlipInput
+        .map((opportunity) => buildAutoFlipPlan(opportunity, settings, {}, Date.now(), false))
+        .filter((plan) => plan.blockers.length > 0)
+        .sort((left, right) => left.blockers.length - right.blockers.length || right.priorityScore - left.priorityScore)
+        .slice(0, 3),
+    [autoFlipInput, settings]
+  );
+  const autoFlipFeedback = useMemo(() => {
+    if (!settings.autoFlipEnabled) {
+      return { mode: 'Paused', reason: 'AutoFlip is OFF' };
+    }
+    if (snapshot.markets.length === 0 && autoFlipInput.length === 0) {
+      return { mode: 'Warmup', reason: 'no market rows' };
+    }
+    const stronglyStaleQuoteMs = Math.max(settings.autoFlipMaxQuoteAgeMs * 4, 45_000);
+    const allQuotesStale =
+      autoFlipInput.length > 0 &&
+      autoFlipInput.every((opportunity) => Date.now() - opportunity.updatedAt > stronglyStaleQuoteMs);
+    if (allQuotesStale) {
+      return { mode: 'Warmup', reason: 'all quotes stale' };
+    }
+    if (sessionAutoFlipTrades.length === 0) {
+      return { mode: 'Exploring', reason: 'waiting first executable paper trade' };
+    }
+    return { mode: 'Trading', reason: `${sessionAutoFlipTrades.length} paper fills this session` };
+  }, [autoFlipInput, sessionAutoFlipTrades.length, settings.autoFlipEnabled, settings.autoFlipMaxQuoteAgeMs, snapshot.markets.length]);
+  const selectedOpportunity = useMemo(
+    () => opportunities.find((opportunity) => opportunity.id === selectedOpportunityId),
+    [opportunities, selectedOpportunityId]
+  );
   const markPrices = useMemo(
     () =>
       Object.fromEntries(
@@ -87,6 +175,12 @@ export default function SandboxPage() {
   }, [availableSymbols, manualSymbol]);
 
   useEffect(() => {
+    if (selectedOpportunity?.symbol && selectedOpportunity.symbol !== manualSymbol) {
+      setManualSymbol(selectedOpportunity.symbol);
+    }
+  }, [manualSymbol, selectedOpportunity]);
+
+  useEffect(() => {
     if (hotkeySettings.chartAutoFollow && followSymbol && followSymbol !== selectedSymbol) {
       setManualSymbol(followSymbol);
     }
@@ -99,14 +193,6 @@ export default function SandboxPage() {
   useEffect(() => {
     markManualPositions(markPrices);
   }, [markManualPositions, markPrices]);
-
-  useEffect(() => {
-    if (!settings.autoFlipEnabled) return undefined;
-    const timer = setInterval(() => {
-      void refreshMarket().then(() => runAutoFlip(useMarketStore.getState().snapshot.opportunities, tradeSource));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [refreshMarket, runAutoFlip, settings.autoFlipEnabled, tradeSource]);
 
   const openDirectionalPosition = useCallback(async (side: SandboxManualSide) => {
     await refreshMarket();
@@ -134,6 +220,44 @@ export default function SandboxPage() {
     selectedSymbol,
     tradeSource
   ]);
+
+  const runAutoFlipWarmup = useCallback(async () => {
+    await refreshMarket();
+    const latestSnapshot = useMarketStore.getState().snapshot;
+    const latestSettings = useSandboxTradingStore.getState().settings;
+    const sourceMode = latestSnapshot.status.mockMode ? 'MOCK' : 'LIVE';
+    await runAutoFlip(selectAutoFlipOpportunities(latestSnapshot, latestSettings), sourceMode, true);
+  }, [refreshMarket, runAutoFlip]);
+
+  const setAutoFlipRuntime = useCallback(async (enabled: boolean) => {
+    if (settings.autoFlipEnabled === enabled) {
+      if (enabled) {
+        await updateSettings(deriveProfitSeekingAutoFlipPatch(settings));
+        await runAutoFlipWarmup();
+      }
+      return;
+    }
+
+    if (!enabled) {
+      await updateSettings({ autoFlipEnabled: false });
+      return;
+    }
+
+    await refreshMarket();
+    const latestSnapshot = useMarketStore.getState().snapshot;
+    const tuned = deriveSandboxSettingsFromMarket(latestSnapshot, settings, scannerSettings);
+    const nextScannerSettings = { ...scannerSettings, ...tuned.scannerPatch };
+    const tunedSandboxSettings = { ...settings, ...tuned.patch };
+    const profitPatch = deriveProfitSeekingAutoFlipPatch(tunedSandboxSettings);
+    await saveScannerSettings(nextScannerSettings);
+    await useMarketStore.getState().updateSettings(tuned.scannerPatch);
+    await updateSettings({
+      ...tuned.patch,
+      ...profitPatch
+    });
+    await refreshMarket();
+    await runAutoFlipWarmup();
+  }, [refreshMarket, runAutoFlipWarmup, saveScannerSettings, scannerSettings, settings, updateSettings]);
 
   useEffect(() => {
     openDirectionalPositionRef.current = openDirectionalPosition;
@@ -176,10 +300,11 @@ export default function SandboxPage() {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-4 gap-4">
+      <div className="grid grid-cols-5 gap-4">
         <MetricCard title="Sandbox equity" value={formatCurrency(summary.equityUsdt)} hint={`Start ${formatCurrency(summary.startingBalanceUsdt)}`} tone={summary.totalNetPnlUsdt >= 0 ? 'green' : 'red'} />
         <MetricCard title="Net PnL" value={formatCurrency(summary.totalNetPnlUsdt)} hint={`Open ${formatCurrency(summary.openUnrealizedPnlUsdt)}`} tone={summary.totalNetPnlUsdt + summary.openUnrealizedPnlUsdt >= 0 ? 'green' : 'red'} />
         <MetricCard title="Win rate" value={formatPercent(summary.winRate, 0)} hint={`${summary.filledCount} filled · ${summary.partialCount} partial`} tone="blue" />
+        <MetricCard title="Auto Flip PnL" value={formatCurrency(autoFlipStats.netPnlUsdt)} hint={`${autoFlipStats.count} auto | ${autoFlipStats.rejected} rejected`} tone={autoFlipStats.netPnlUsdt >= 0 ? 'green' : 'red'} />
         <MetricCard title="Trades" value={summary.tradeCount.toString()} hint={`${summary.openPositionCount} open positions`} tone="yellow" />
       </div>
 
@@ -203,164 +328,21 @@ export default function SandboxPage() {
         closeManualPosition={closeManualPosition}
         closeAllManualPositions={closeAllManualPositions}
         clearPositions={clearPositions}
+        settings={settings}
+        autoFlipStats={autoFlipStats}
+        autoFlipPlans={autoFlipPlans}
+        blockedAutoFlipPlans={blockedAutoFlipPlans}
+        profitGuard={profitGuard}
+        modeLabel={autoFlipFeedback.mode}
+        feedbackReason={autoFlipFeedback.reason}
+        candidateCount={autoFlipInput.length}
+        lastAutoFlipTrade={lastAutoFlipTrade}
+        sourceMode={tradeSource}
+        onSetAutoFlipEnabled={setAutoFlipRuntime}
         hotkeySettings={hotkeySettings}
         onToggleChartFollow={toggleChartAutoFollow}
       />
 
-      <div className="grid grid-cols-[1fr_0.72fr] gap-4">
-        <div className="glass-panel rounded-lg p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <div className="metric-label">Paper execution queue</div>
-              <div className="text-sm font-semibold text-slate-100">
-                Simulated two-leg flips from {tradeSource === 'LIVE' ? 'current live market data' : 'mock market data'}
-              </div>
-            </div>
-            <FlaskConical size={18} className="text-radar-green" />
-          </div>
-
-          <div className="space-y-3">
-            {opportunities.slice(0, 8).map((opportunity) => {
-              const exitPlan = analyzeExitStrategy(opportunity, settings);
-              return (
-                <div key={opportunity.id} className="grid grid-cols-[1fr_110px] gap-3 rounded-lg border border-white/10 bg-white/5 p-4">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div className="text-lg font-bold text-slate-50">{opportunity.symbol}</div>
-                      <span className="rounded-md border border-radar-green/30 bg-radar-green/10 px-2 py-1 text-xs font-semibold text-radar-green">
-                        {formatPercent(opportunity.spreadPercent)}
-                      </span>
-                      <RiskBadge value={opportunity.estimatedExecutionRisk} />
-                      {opportunity.feeLeverage?.zeroFeePriority && (
-                        <span className="rounded-md border border-radar-green/30 bg-radar-green/10 px-2 py-1 text-xs font-semibold text-radar-green">0FEE</span>
-                      )}
-                    </div>
-                    <div className="mt-2 truncate text-xs text-slate-400">{opportunity.direction.replaceAll('_', ' ')}</div>
-                    <div className="mt-3 grid grid-cols-4 gap-2 text-xs">
-                      <MiniStat label="Score" value={opportunity.finalScore.toFixed(0)} />
-                      <MiniStat label="Liquidity" value={opportunity.liquidityScore.toFixed(0)} />
-                      <MiniStat label="Buy" value={formatPrice(Math.min(opportunity.binancePrice, opportunity.mexcPrice))} />
-                      <MiniStat label="Sell" value={formatPrice(Math.max(opportunity.binancePrice, opportunity.mexcPrice))} />
-                    </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      <ExitStat tone="green" label="TP +" value={formatPercent(exitPlan.takeProfitSpreadPercent)} hint={formatCurrency(exitPlan.takeProfitNetUsdt)} />
-                      <ExitStat tone="red" label="SL -" value={formatPercent(exitPlan.stopLossSpreadPercent)} hint={formatCurrency(exitPlan.stopLossNetUsdt)} />
-                      <ExitStat tone={exitPlan.expectedNetEdgePercent >= 0 ? 'blue' : 'red'} label="Net edge" value={formatPercent(exitPlan.expectedNetEdgePercent)} hint={`RR ${exitPlan.riskReward.toFixed(2)}`} />
-                    </div>
-                  </div>
-                  <button
-                    onClick={async () => {
-                      await refreshMarket();
-                      const latestOpportunity = useMarketStore
-                        .getState()
-                        .snapshot.opportunities.find((item) => item.id === opportunity.id) ?? opportunity;
-                      await executeOpportunity(latestOpportunity, tradeSource);
-                    }}
-                    className="inline-flex h-full min-h-[132px] items-center justify-center gap-2 rounded-md border border-radar-green/30 bg-radar-green/10 px-3 text-sm font-semibold text-radar-green transition hover:bg-radar-green/15"
-                    title="Simulate sandbox trade from current scanner data"
-                  >
-                    <Play size={15} />
-                    Manual
-                  </button>
-                </div>
-              );
-            })}
-            {opportunities.length === 0 && <div className="rounded-lg border border-white/10 bg-white/5 p-8 text-center text-sm text-slate-400">No opportunities are passing scanner filters right now.</div>}
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          <SandboxSettingsPanel settings={settings} onUpdate={(patch) => void updateSettings(patch)} />
-          <div className="glass-panel rounded-lg p-5">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <div className="metric-label">Controls</div>
-                <div className="text-sm font-semibold text-slate-100">Auto flip and ledger tools</div>
-              </div>
-              <WalletCards size={18} className="text-radar-blue" />
-            </div>
-            <button
-              onClick={() => void updateSettings({ autoFlipEnabled: !settings.autoFlipEnabled })}
-              className={`mb-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-md border text-sm font-semibold ${
-                settings.autoFlipEnabled
-                  ? 'border-radar-green/30 bg-radar-green/10 text-radar-green'
-                  : 'border-white/10 bg-white/5 text-slate-300'
-              }`}
-            >
-              <Zap size={15} />
-              {settings.autoFlipEnabled ? 'Auto Flip ON' : 'Auto Flip OFF'}
-            </button>
-            <button onClick={() => void clearTrades()} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md border border-radar-red/30 bg-radar-red/10 text-sm font-semibold text-radar-red">
-              <Eraser size={15} />
-              Clear paper trades
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="glass-panel overflow-hidden rounded-lg">
-        <div className="border-b border-white/10 p-4">
-          <div className="metric-label">Paper trade ledger</div>
-          <div className="text-sm font-semibold text-slate-100">No real exchange orders are sent</div>
-        </div>
-        <div className="max-h-[320px] overflow-auto">
-          <table className="w-full table-fixed text-left text-sm">
-            <thead className="sticky top-0 bg-radar-panel/95 text-xs text-slate-400 backdrop-blur">
-              <tr>
-                <th className="w-[110px] px-4 py-3">Pair</th>
-                <th className="w-[90px] px-4 py-3">Status</th>
-                <th className="w-[120px] px-4 py-3">Notional</th>
-                <th className="w-[110px] px-4 py-3">Spread</th>
-                <th className="w-[100px] px-4 py-3">Fill</th>
-                <th className="w-[120px] px-4 py-3">Fees</th>
-                <th className="w-[150px] px-4 py-3">TP / SL</th>
-                <th className="w-[120px] px-4 py-3">Net PnL</th>
-                <th className="px-4 py-3">Direction</th>
-              </tr>
-            </thead>
-            <tbody>
-              {trades.map((trade) => (
-                <tr key={trade.id} className="border-t border-white/10">
-                  <td className="px-4 py-4 font-semibold text-slate-50">{trade.symbol}</td>
-                  <td className="px-4 py-4">
-                    <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${trade.status === 'REJECTED' ? 'border-radar-red/35 bg-radar-red/10 text-radar-red' : trade.status === 'PARTIAL' ? 'border-radar-yellow/35 bg-radar-yellow/10 text-radar-yellow' : 'border-radar-green/35 bg-radar-green/10 text-radar-green'}`}>
-                      {trade.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-4 text-slate-300">{formatCurrency(trade.filledNotionalUsdt || trade.requestedNotionalUsdt)}</td>
-                  <td className="px-4 py-4 text-radar-green">{formatPercent(trade.entrySpreadPercent)}</td>
-                  <td className="px-4 py-4 text-slate-300">{formatPercent(trade.fillRatio * 100, 0)}</td>
-                  <td className="px-4 py-4 text-slate-300">{formatCurrency(trade.feesUsdt)}</td>
-                  <td className="px-4 py-4">
-                    <div className="flex items-center gap-1 text-xs">
-                      <span className="inline-flex items-center gap-1 rounded-md border border-radar-green/30 bg-radar-green/10 px-2 py-1 font-semibold text-radar-green">
-                        <Plus size={11} />
-                        {formatPercent(trade.takeProfitSpreadPercent ?? 0)}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-md border border-radar-red/30 bg-radar-red/10 px-2 py-1 font-semibold text-radar-red">
-                        <Minus size={11} />
-                        {formatPercent(trade.stopLossSpreadPercent ?? 0)}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-xs text-slate-500">{trade.trigger ?? 'MANUAL'}</div>
-                  </td>
-                  <td className={trade.netPnlUsdt >= 0 ? 'px-4 py-4 font-semibold text-radar-green' : 'px-4 py-4 font-semibold text-radar-red'}>
-                    {formatCurrency(trade.netPnlUsdt)}
-                  </td>
-                  <td className="truncate px-4 py-4 text-xs text-slate-400">{trade.rejectReason ?? trade.direction.replaceAll('_', ' ')}</td>
-                </tr>
-              ))}
-              {trades.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-sm text-slate-400">
-                    Execute a paper trade from the queue to populate the sandbox ledger.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 }
@@ -385,6 +367,13 @@ function ManualTradingSection({
   closeManualPosition,
   closeAllManualPositions,
   clearPositions,
+  settings,
+  autoFlipStats,
+  autoFlipPlans,
+  blockedAutoFlipPlans,
+  profitGuard,
+  sourceMode,
+  onSetAutoFlipEnabled,
   hotkeySettings,
   onToggleChartFollow
 }: {
@@ -407,6 +396,13 @@ function ManualTradingSection({
   closeManualPosition: (positionId: string, exitPrice: number) => Promise<void>;
   closeAllManualPositions: (markPrices: Record<string, number>) => Promise<void>;
   clearPositions: () => Promise<void>;
+  settings: SandboxTradingSettings;
+  autoFlipStats: ReturnType<typeof summarizeTrades>;
+  autoFlipPlans: AutoFlipPlan[];
+  blockedAutoFlipPlans: AutoFlipPlan[];
+  profitGuard: AutoFlipGuardState;
+  sourceMode: 'LIVE' | 'MOCK';
+  onSetAutoFlipEnabled: (enabled: boolean) => Promise<void>;
   hotkeySettings: HotkeySettings;
   onToggleChartFollow: () => Promise<void>;
 }) {
@@ -416,6 +412,14 @@ function ManualTradingSection({
     const rightTime = right.status === 'OPEN' ? right.createdAt : right.closedAt ?? right.updatedAt;
     return rightTime - leftTime;
   });
+  const requestedNotionalUsdt = manualMargin * manualLeverage;
+  const effectiveNotionalUsdt = Math.min(requestedNotionalUsdt, settings.maxNotionalUsdt);
+  const effectiveLeverage = manualMargin > 0 ? effectiveNotionalUsdt / manualMargin : 0;
+  const estimatedRoundTripFeesUsdt = settings.manualFeesEnabled
+    ? effectiveNotionalUsdt * (settings.feeBps / 10_000) * 2
+    : 0;
+  const formatSignedCurrency = (value: number): string =>
+    value > 0 ? `+${formatCurrency(value)}` : formatCurrency(value);
 
   return (
     <div className="space-y-4">
@@ -448,6 +452,9 @@ function ManualTradingSection({
         </div>
         <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
           <MiniStat label="Mark" value={selectedMarkPrice > 0 ? formatPrice(selectedMarkPrice) : 'warming'} />
+          <MiniStat label="Notional" value={formatCurrency(effectiveNotionalUsdt)} />
+          <MiniStat label="Manual fees" value={settings.manualFeesEnabled ? formatCurrency(estimatedRoundTripFeesUsdt) : 'OFF'} />
+          <MiniStat label="Eff lev" value={formatLeverage(effectiveLeverage)} />
           <MiniStat label="Binance" value={selectedMarket ? formatPrice(selectedMarket.binancePrice) : 'N/A'} />
           <MiniStat label="MEXC" value={selectedMarket ? formatPrice(selectedMarket.mexcPrice) : 'N/A'} />
         </div>
@@ -475,6 +482,11 @@ function ManualTradingSection({
           <HotkeyHint label="Close" value={hotkeySettings.bindings.CLOSE_ALL_POSITIONS.label} tone="yellow" />
           <HotkeyHint label="Follow" value={hotkeySettings.bindings.TOGGLE_CHART_FOLLOW.label} tone="blue" />
         </div>
+        <MarketChartOrderbookPanel
+          market={selectedMarket}
+          chartAutoFollow={hotkeySettings.chartAutoFollow}
+          onToggleChartFollow={onToggleChartFollow}
+        />
       </div>
 
       <div className="glass-panel rounded-lg p-5">
@@ -493,24 +505,46 @@ function ManualTradingSection({
             </button>
           </div>
         </div>
-        <div className="max-h-[280px] space-y-2 overflow-auto pr-1">
+        <div className="max-h-[520px] space-y-1.5 overflow-auto pr-1">
           {sortedPositions.map((position) => {
             const markPrice = markPrices[position.symbol] ?? position.currentPrice;
             const pnlTone = position.netPnlUsdt >= 0 ? 'text-radar-green' : 'text-radar-red';
+            if (position.status === 'CLOSED') {
+              return (
+                <div key={position.id} className="flex items-center justify-between gap-3 rounded-md border border-white/10 bg-black/20 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-semibold text-slate-100">{position.symbol}</span>
+                      <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${position.side === 'LONG' ? 'border-radar-green/25 text-radar-green' : 'border-radar-red/25 text-radar-red'}`}>
+                        {position.side}
+                      </span>
+                      <span className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">CLOSED</span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase text-slate-500">{position.netPnlUsdt >= 0 ? 'Profit' : 'Loss'}</div>
+                    <div className={`text-base font-bold ${pnlTone}`}>{formatSignedCurrency(position.netPnlUsdt)}</div>
+                  </div>
+                </div>
+              );
+            }
+
             return (
               <div key={position.id} className="grid grid-cols-[1fr_90px] gap-3 rounded-lg border border-white/10 bg-white/5 p-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-50">{position.symbol}</span>
                     <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${position.side === 'LONG' ? 'border-radar-green/30 bg-radar-green/10 text-radar-green' : 'border-radar-red/30 bg-radar-red/10 text-radar-red'}`}>
-                      {position.side} {position.leverage}x
+                      {position.side} {formatLeverage(position.leverage)}
                     </span>
                     <span className="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs font-semibold text-slate-300">{position.status}</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-5 gap-2 text-xs">
+                  <div className="mt-2 grid grid-cols-6 gap-2 text-xs">
                     <MiniStat label="Entry" value={formatPrice(position.entryPrice)} />
                     <MiniStat label="Mark" value={formatPrice(markPrice)} />
                     <MiniStat label="Margin" value={formatCurrency(position.marginUsdt)} />
+                    <MiniStat label="Notional" value={formatCurrency(position.positionNotionalUsdt)} />
+                    <MiniStat label="Fees" value={settings.manualFeesEnabled ? formatCurrency(position.entryFeeUsdt + position.exitFeeUsdt) : 'OFF'} />
                     <MiniStat label="TP" value={formatPrice(position.takeProfitPrice)} />
                     <MiniStat label="SL" value={formatPrice(position.stopLossPrice)} />
                   </div>
@@ -540,7 +574,15 @@ function ManualTradingSection({
         </div>
       </div>
       </div>
-      <SandboxMarketPanels market={selectedMarket} chartAutoFollow={hotkeySettings.chartAutoFollow} onToggleChartFollow={onToggleChartFollow} />
+      <AutoFlipPanel
+        settings={settings}
+        autoFlipStats={autoFlipStats}
+        autoFlipPlans={autoFlipPlans}
+        blockedAutoFlipPlans={blockedAutoFlipPlans}
+        profitGuard={profitGuard}
+        sourceMode={sourceMode}
+        onSetAutoFlipEnabled={onSetAutoFlipEnabled}
+      />
     </div>
   );
 }
@@ -568,7 +610,7 @@ function HotkeyHint({
   );
 }
 
-function SandboxMarketPanels({
+function MarketChartOrderbookPanel({
   market,
   chartAutoFollow,
   onToggleChartFollow
@@ -591,65 +633,249 @@ function SandboxMarketPanels({
         : [];
 
   return (
-    <div className="grid grid-cols-[1fr_0.9fr] gap-4">
-      <div className="glass-panel rounded-lg p-4">
-        <div className="mb-4 flex items-center justify-between">
-          <div>
-            <div className="metric-label">Manual chart</div>
-            <div className="text-sm font-semibold text-slate-100">
-              {market ? `${market.symbol} Binance / MEXC live divergence` : 'Waiting for selected market'}
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => void onToggleChartFollow()}
-              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-semibold ${
-                chartAutoFollow
-                  ? 'border-radar-blue/35 bg-radar-blue/10 text-radar-blue'
-                  : 'border-white/10 bg-white/5 text-slate-400'
-              }`}
-            >
-              <Target size={13} />
-              Follow {chartAutoFollow ? 'ON' : 'OFF'}
-            </button>
-            <span className="rounded-md border border-radar-green/30 bg-radar-green/10 px-2 py-1 text-xs font-semibold text-radar-green">
-              {market ? formatPercent(market.spreadPercent) : 'warming'}
-            </span>
+    <div className="mt-4 rounded-lg border border-radar-blue/20 bg-black/20 p-3">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="metric-label">Manual chart</div>
+          <div className="text-xs font-semibold text-slate-100">
+            {market ? `${market.symbol} Binance / MEXC live divergence` : 'Waiting for selected market'}
           </div>
         </div>
-        <div className="mb-3 flex items-center gap-3 text-xs">
-          <ChartKey color="bg-radar-blue" label="Binance" />
-          <ChartKey color="bg-radar-yellow" label="MEXC" />
-          <ChartKey color="bg-radar-green" label="Gap" />
-        </div>
-        <div className="h-[250px]">
-          {chartData.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData}>
-                <XAxis dataKey="time" hide />
-                <YAxis yAxisId="price" width={62} domain={['auto', 'auto']} tick={{ fill: '#94a3b8', fontSize: 11 }} tickFormatter={(value: number) => formatPrice(value)} />
-                <YAxis yAxisId="gap" orientation="right" width={52} tick={{ fill: '#20f59a', fontSize: 11 }} tickFormatter={(value: number) => formatPrice(value)} />
-                <Tooltip
-                  contentStyle={{ background: '#0c171d', border: '1px solid rgba(32,245,154,0.2)', borderRadius: 6 }}
-                  formatter={(value, name) => [name === 'Spread %' ? formatPercent(Number(value)) : formatPrice(Number(value)), name]}
-                  labelFormatter={(value) => formatClockTime(Number(value))}
-                />
-                <Line yAxisId="price" name="Binance" type="monotone" dataKey="binancePrice" stroke="#2ea8ff" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line yAxisId="price" name="MEXC" type="monotone" dataKey="mexcPrice" stroke="#f6d650" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line yAxisId="gap" name="Gap" type="monotone" dataKey="priceGap" stroke="#20f59a" strokeWidth={2} strokeDasharray="4 4" dot={false} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          ) : (
-            <div className="grid h-full place-items-center rounded-lg border border-white/10 bg-white/5 text-sm text-slate-400">
-              Waiting for live chart samples.
-            </div>
-          )}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => void onToggleChartFollow()}
+            className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-semibold ${
+              chartAutoFollow
+                ? 'border-radar-blue/35 bg-radar-blue/10 text-radar-blue'
+                : 'border-white/10 bg-white/5 text-slate-400'
+            }`}
+          >
+            <Target size={13} />
+            Follow {chartAutoFollow ? 'ON' : 'OFF'}
+          </button>
+          <span className="rounded-md border border-radar-green/30 bg-radar-green/10 px-2 py-1 text-xs font-semibold text-radar-green">
+            {market ? formatPercent(market.spreadPercent) : 'warming'}
+          </span>
         </div>
       </div>
+      <div className="mb-3 flex items-center gap-3 text-xs">
+        <ChartKey color="bg-radar-blue" label="Binance" />
+        <ChartKey color="bg-radar-yellow" label="MEXC" />
+        <ChartKey color="bg-radar-green" label="Gap" />
+      </div>
+      <div className="h-[190px]">
+        {chartData.length > 0 ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={chartData}>
+              <XAxis dataKey="time" hide />
+              <YAxis yAxisId="price" width={54} domain={['auto', 'auto']} tick={{ fill: '#94a3b8', fontSize: 10 }} tickFormatter={(value: number) => formatPrice(value)} />
+              <YAxis yAxisId="gap" orientation="right" width={44} tick={{ fill: '#20f59a', fontSize: 10 }} tickFormatter={(value: number) => formatPrice(value)} />
+              <Tooltip
+                contentStyle={{ background: '#0c171d', border: '1px solid rgba(32,245,154,0.2)', borderRadius: 6 }}
+                formatter={(value, name) => [name === 'Spread %' ? formatPercent(Number(value)) : formatPrice(Number(value)), name]}
+                labelFormatter={(value) => formatClockTime(Number(value))}
+              />
+              <Line yAxisId="price" name="Binance" type="monotone" dataKey="binancePrice" stroke="#2ea8ff" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line yAxisId="price" name="MEXC" type="monotone" dataKey="mexcPrice" stroke="#f6d650" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line yAxisId="gap" name="Gap" type="monotone" dataKey="priceGap" stroke="#20f59a" strokeWidth={2} strokeDasharray="4 4" dot={false} isAnimationActive={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        ) : (
+          <div className="grid h-full place-items-center rounded-md border border-white/10 bg-white/5 text-xs text-slate-400">
+            Waiting for live chart samples.
+          </div>
+        )}
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <CompactOrderbook title="Binance book" book={market?.orderbooks?.binance} />
+        <CompactOrderbook title="MEXC book" book={market?.orderbooks?.mexc} />
+      </div>
+    </div>
+  );
+}
 
-      <div className="grid grid-cols-2 gap-4">
-        <OrderbookLadder title="Binance" book={market?.orderbooks?.binance} />
-        <OrderbookLadder title="MEXC" book={market?.orderbooks?.mexc} />
+function CompactOrderbook({ title, book }: { title: string; book?: OrderbookSnapshot }) {
+  const asks = book?.asks.slice(0, 4).reverse() ?? [];
+  const bids = book?.bids.slice(0, 4) ?? [];
+  const bestBid = book?.bids[0]?.price ?? 0;
+  const bestAsk = book?.asks[0]?.price ?? 0;
+  const spread = bestBid > 0 && bestAsk > 0 ? ((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 100 : 0;
+  const depthUsd = [...asks, ...bids].reduce((sum, level) => sum + level.price * level.quantity, 0);
+
+  return (
+    <div className="rounded-md border border-white/10 bg-white/[0.035] p-2">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{title}</div>
+          <div className="text-[11px] font-semibold text-slate-200">
+            {book ? `${formatPrice(bestBid)} / ${formatPrice(bestAsk)}` : 'warming'}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] text-slate-500">Spread</div>
+          <div className="text-[11px] font-semibold text-radar-blue">{spread.toFixed(3)}%</div>
+        </div>
+      </div>
+      <div className="mb-2 flex items-center justify-between rounded bg-black/20 px-2 py-1 text-[10px] text-slate-500">
+        <span>Depth</span>
+        <span>{formatCompact(depthUsd)} USDT</span>
+      </div>
+      <div className="space-y-1">
+        {asks.map((level, index) => (
+          <CompactBookRow key={`ask-${level.price}-${index}`} level={level} side="ask" />
+        ))}
+        <div className="rounded bg-black/30 px-2 py-1 text-center text-[10px] font-semibold text-slate-500">
+          MID {bestBid > 0 && bestAsk > 0 ? formatPrice((bestBid + bestAsk) / 2) : 'warming'}
+        </div>
+        {bids.map((level, index) => (
+          <CompactBookRow key={`bid-${level.price}-${index}`} level={level} side="bid" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CompactBookRow({ level, side }: { level: OrderbookLevel; side: 'bid' | 'ask' }) {
+  const sideClass = side === 'bid' ? 'text-radar-green' : 'text-radar-red';
+  const notional = level.price * level.quantity;
+
+  return (
+    <div className="grid grid-cols-[1fr_0.75fr] items-center rounded bg-black/20 px-2 py-1 text-[10px]">
+      <span className={`font-semibold ${sideClass}`}>{formatPrice(level.price)}</span>
+      <span className="text-right text-slate-400">{formatCompact(notional)}</span>
+    </div>
+  );
+}
+
+function AutoFlipPanel({
+  settings,
+  autoFlipStats,
+  autoFlipPlans,
+  blockedAutoFlipPlans,
+  profitGuard,
+  modeLabel,
+  feedbackReason,
+  candidateCount,
+  lastAutoFlipTrade,
+  sourceMode,
+  onSetAutoFlipEnabled
+}: {
+  settings: SandboxTradingSettings;
+  autoFlipStats: ReturnType<typeof summarizeTrades>;
+  autoFlipPlans: AutoFlipPlan[];
+  blockedAutoFlipPlans: AutoFlipPlan[];
+  profitGuard: AutoFlipGuardState;
+  modeLabel: string;
+  feedbackReason: string;
+  candidateCount: number;
+  lastAutoFlipTrade?: SandboxTrade;
+  sourceMode: 'LIVE' | 'MOCK';
+  onSetAutoFlipEnabled: (enabled: boolean) => Promise<void>;
+}) {
+  return (
+    <div className="glass-panel rounded-lg p-5">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <div>
+          <div className="metric-label">Auto Flip</div>
+          <div className="text-sm font-semibold text-slate-100">
+            {autoFlipStats.count} auto trades | PnL {formatCurrency(autoFlipStats.netPnlUsdt)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            {sourceMode} forward test | {feedbackReason}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`rounded-md border px-3 py-2 text-xs font-semibold ${
+            modeLabel === 'Trading'
+              ? 'border-radar-green/30 bg-radar-green/10 text-radar-green'
+              : modeLabel === 'Exploring'
+                ? 'border-radar-yellow/30 bg-radar-yellow/10 text-radar-yellow'
+                : settings.autoFlipEnabled
+                  ? 'border-radar-blue/30 bg-radar-blue/10 text-radar-blue'
+                  : 'border-white/10 bg-white/5 text-slate-400'
+          }`}>
+            {modeLabel}
+          </span>
+          <button
+            onClick={() => void onSetAutoFlipEnabled(false)}
+            className={`inline-flex h-9 items-center justify-center rounded-md border px-4 text-xs font-semibold ${
+              settings.autoFlipEnabled
+                ? 'border-white/10 bg-white/5 text-slate-400 hover:border-radar-red/30 hover:text-radar-red'
+                : 'border-radar-red/30 bg-radar-red/10 text-radar-red'
+            }`}
+          >
+            OFF
+          </button>
+          <button
+            onClick={() => void onSetAutoFlipEnabled(true)}
+            className={`inline-flex h-9 items-center justify-center gap-2 rounded-md border px-4 text-xs font-semibold ${
+              settings.autoFlipEnabled
+                ? 'border-radar-green/30 bg-radar-green/10 text-radar-green'
+                : 'border-white/10 bg-white/5 text-slate-300 hover:border-radar-green/30 hover:text-radar-green'
+            }`}
+          >
+            <Zap size={13} />
+            ON
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-[0.72fr_1fr] gap-4">
+        <div className="rounded-md border border-white/10 bg-black/20 p-3">
+          <div className="mb-3 flex items-center justify-between rounded-md bg-white/5 px-3 py-2 text-xs">
+            <span className="font-semibold uppercase text-slate-400">Profit guard</span>
+            <span className={profitGuard.allowed ? 'font-semibold text-radar-green' : 'font-semibold text-radar-red'}>
+              {profitGuard.reason}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <MiniStat label="Guard PnL" value={formatCurrency(profitGuard.netPnlUsdt)} />
+            <MiniStat label="Drawdown" value={formatCurrency(profitGuard.drawdownUsdt)} />
+            <MiniStat label="Loss streak" value={profitGuard.lossStreak.toString()} />
+            <MiniStat label="Candidates" value={candidateCount.toString()} />
+            <MiniStat label="Attempts" value={autoFlipStats.count.toString()} />
+            <MiniStat
+              label="Last auto"
+              value={lastAutoFlipTrade ? `${lastAutoFlipTrade.symbol} ${formatSignedCurrency(lastAutoFlipTrade.netPnlUsdt)}` : 'none'}
+            />
+          </div>
+        </div>
+
+        <div className="rounded-md border border-white/10 bg-black/20 p-3">
+          <div className="mb-3 flex items-center justify-between text-xs">
+            <span className="font-semibold uppercase text-slate-400">Algorithm queue</span>
+            <span className="font-semibold text-radar-blue">{autoFlipPlans.length} executable</span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {autoFlipPlans.slice(0, 3).map((plan) => (
+              <div key={plan.opportunity.id} className="rounded bg-white/5 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-100">{plan.opportunity.symbol}</span>
+                  <span className="font-semibold text-radar-green">{plan.priorityScore.toFixed(0)} score</span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-slate-500">
+                  <span>{formatPercent(plan.edge.netEdgePercent)} edge</span>
+                  <span>{formatCurrency(plan.expectedProfitUsdt)} exp</span>
+                </div>
+              </div>
+            ))}
+            {autoFlipPlans.length === 0 && (
+              <div className="col-span-3 rounded bg-white/5 px-3 py-2 text-xs text-slate-500">
+                <div>No executable AutoFlip candidate right now.</div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {blockedAutoFlipPlans.slice(0, 2).map((plan) => (
+                    <div key={plan.opportunity.id} className="rounded border border-white/10 bg-black/20 p-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-300">{plan.opportunity.symbol}</span>
+                        <span>{formatPercent(plan.edge.netEdgePercent)} edge</span>
+                      </div>
+                      <div className="mt-1 text-radar-yellow">{plan.blockers.slice(0, 2).join(' | ')}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -695,76 +921,6 @@ function MiniStat({ label, value }: { label: string; value: string }) {
     <div className="rounded-md bg-black/20 p-2">
       <div className="text-slate-500">{label}</div>
       <div className="mt-1 font-semibold text-slate-100">{value}</div>
-    </div>
-  );
-}
-
-function ExitStat({
-  label,
-  value,
-  hint,
-  tone
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  tone: 'green' | 'blue' | 'red';
-}) {
-  const tones = {
-    green: 'border-radar-green/25 bg-radar-green/10 text-radar-green',
-    blue: 'border-radar-blue/25 bg-radar-blue/10 text-radar-blue',
-    red: 'border-radar-red/25 bg-radar-red/10 text-radar-red'
-  };
-  const Icon = tone === 'red' ? Minus : Plus;
-  return (
-    <div className={`rounded-md border p-2 ${tones[tone]}`}>
-      <div className="flex items-center gap-1 text-xs font-semibold">
-        <Icon size={12} />
-        {label}
-      </div>
-      <div className="mt-1 text-sm font-bold">{value}</div>
-      <div className="mt-1 truncate text-xs opacity-75">{hint}</div>
-    </div>
-  );
-}
-
-function SandboxSettingsPanel({
-  settings,
-  onUpdate
-}: {
-  settings: SandboxTradingSettings;
-  onUpdate: (patch: Partial<SandboxTradingSettings>) => void;
-}) {
-  return (
-    <div className="glass-panel rounded-lg p-5">
-      <div className="mb-4 flex items-center justify-between">
-        <div>
-          <div className="metric-label">Sandbox rules</div>
-          <div className="text-sm font-semibold text-slate-100">Fees, slippage, limits</div>
-        </div>
-        <Settings2 size={18} className="text-radar-yellow" />
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <NumberField label="Start balance" value={settings.startingBalanceUsdt} step={100} onChange={(value) => onUpdate({ startingBalanceUsdt: value })} />
-        <NumberField label="Notional" value={settings.defaultNotionalUsdt} step={50} onChange={(value) => onUpdate({ defaultNotionalUsdt: value })} />
-        <NumberField label="Max notional" value={settings.maxNotionalUsdt} step={50} onChange={(value) => onUpdate({ maxNotionalUsdt: value })} />
-        <NumberField label="Min score" value={settings.minFinalScore} step={1} onChange={(value) => onUpdate({ minFinalScore: value })} />
-        <NumberField label="Fee bps" value={settings.feeBps} step={1} onChange={(value) => onUpdate({ feeBps: value })} />
-        <NumberField label="Slippage bps" value={settings.slippageBps} step={1} onChange={(value) => onUpdate({ slippageBps: value })} />
-        <NumberField label="Auto cooldown ms" value={settings.autoFlipCooldownMs} step={1000} onChange={(value) => onUpdate({ autoFlipCooldownMs: value })} />
-        <NumberField label="Auto trades/cycle" value={settings.autoFlipMaxTradesPerCycle} step={1} onChange={(value) => onUpdate({ autoFlipMaxTradesPerCycle: value })} />
-        <NumberField label="Min net edge %" value={settings.autoFlipMinNetEdgePercent} step={0.05} onChange={(value) => onUpdate({ autoFlipMinNetEdgePercent: value })} />
-        <NumberField label="Min confidence" value={settings.autoFlipMinConfidence} step={1} onChange={(value) => onUpdate({ autoFlipMinConfidence: value })} />
-        <NumberField label="Min RR" value={settings.autoFlipMinRiskReward} step={0.05} onChange={(value) => onUpdate({ autoFlipMinRiskReward: value })} />
-      </div>
-      <label className="mt-4 flex items-center justify-between rounded-md border border-radar-green/20 bg-radar-green/10 p-3 text-sm">
-        <span className="font-semibold text-slate-100">Auto Flip sandbox</span>
-        <input type="checkbox" checked={settings.autoFlipEnabled} onChange={(event) => onUpdate({ autoFlipEnabled: event.target.checked })} className="h-5 w-5 accent-radar-green" />
-      </label>
-      <label className="mt-4 flex items-center justify-between rounded-md border border-white/10 bg-white/5 p-3 text-sm">
-        <span className="font-semibold text-slate-100">Reject high risk</span>
-        <input type="checkbox" checked={settings.rejectHighRisk} onChange={(event) => onUpdate({ rejectHighRisk: event.target.checked })} className="h-5 w-5 accent-radar-green" />
-      </label>
     </div>
   );
 }
