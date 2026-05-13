@@ -1,0 +1,21 @@
+dataset:
+  horizon_ms: 180000
+  min_net_spread: 0.015
+  min_liquidity_score: 10
+  min_activity_score: 10
+  max_risk_score: 98
+
+training:
+  test_ratio: 0.2
+  precision_top_k: 0.1
+  model_output: models/flip_model.joblib
+
+backtest:
+  min_rule_score: 12
+  ml_score_threshold: 18
+  risk_penalty_threshold: 98
+  risk_penalty: 8
+
+server:
+  host: 127.0.0.1
+  port: 8765

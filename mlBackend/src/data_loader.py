@@ -21,4 +21,8 @@ def load_dataset(path: str | Path) -> pd.DataFrame:
         frame = pd.read_json(dataset_path, lines=True)
     if "timestamp" not in frame.columns:
         raise ValueError("Dataset must contain timestamp")
+    if pd.api.types.is_datetime64_any_dtype(frame["timestamp"]):
+        frame["timestamp"] = frame["timestamp"].astype("int64") // 1_000_000
+    else:
+        frame["timestamp"] = pd.to_numeric(frame["timestamp"], errors="coerce").astype("int64")
     return frame.sort_values(["timestamp", "symbol"]).reset_index(drop=True)

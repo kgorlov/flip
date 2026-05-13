@@ -6,6 +6,9 @@ export type SandboxExchange = 'binance' | 'mexc';
 export type SandboxTradeTrigger = 'MANUAL' | 'AUTO_FLIP';
 export type SandboxManualSide = 'LONG' | 'SHORT';
 export type SandboxPositionStatus = 'OPEN' | 'CLOSED';
+export type SandboxMlDecisionSource = 'server' | 'fallback' | 'disabled';
+export type SandboxAutoFlipExecutionMode = 'CROSS_EXCHANGE_SPREAD' | 'MEXC_LEAD_LAG';
+export type SandboxLeadLagSide = 'MEXC_LONG' | 'MEXC_SHORT';
 
 export interface SandboxTradingSettings {
   startingBalanceUsdt: number;
@@ -31,6 +34,16 @@ export interface SandboxTradingSettings {
   autoFlipMinExpectedProfitUsdt: number;
   autoFlipMaxDrawdownUsdt: number;
   autoFlipStopAfterLossStreak: number;
+  autoFlipMlEnabled: boolean;
+  autoFlipMlServerUrl: string;
+  autoFlipMlWeight: number;
+  autoFlipMlMinScore: number;
+  autoFlipMlMinConfidence: number;
+  autoFlipMlUseServer: boolean;
+  autoFlipMlExploration: boolean;
+  autoFlipExecutionMode: SandboxAutoFlipExecutionMode;
+  autoFlipMexcCatchupRatio: number;
+  autoFlipMexcStopRatio: number;
 }
 
 export interface SandboxTrade {
@@ -71,6 +84,21 @@ export interface SandboxTrade {
   expectedNetEdgePercent?: number;
   breakevenSpreadPercent?: number;
   autoFlipReason?: string;
+  mlScore?: number;
+  mlCombinedScore?: number;
+  mlConfidence?: number;
+  mlModelVersion?: string;
+  mlDecisionSource?: SandboxMlDecisionSource;
+  balanceAfterUsdt?: number;
+  executionMode?: SandboxAutoFlipExecutionMode;
+  leadLagSide?: SandboxLeadLagSide;
+  tradeExchange?: SandboxExchange;
+  referenceExchange?: SandboxExchange;
+  entryMexcPrice?: number;
+  referenceBinancePrice?: number;
+  targetMexcPrice?: number;
+  stopMexcPrice?: number;
+  expectedCatchupPercent?: number;
 }
 
 export interface SandboxManualPosition {

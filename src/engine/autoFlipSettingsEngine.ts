@@ -21,5 +21,14 @@ export const deriveProfitSeekingAutoFlipPatch = (
   autoFlipMaxQuoteAgeMs: Math.max(current.autoFlipMaxQuoteAgeMs, 10_000),
   autoFlipMinExpectedProfitUsdt: Math.min(current.autoFlipMinExpectedProfitUsdt, -0.25),
   autoFlipMaxDrawdownUsdt: Math.max(current.autoFlipMaxDrawdownUsdt, 100),
-  autoFlipStopAfterLossStreak: Math.max(current.autoFlipStopAfterLossStreak, 4)
+  autoFlipStopAfterLossStreak: Math.max(current.autoFlipStopAfterLossStreak, 4),
+  autoFlipMlEnabled: true,
+  autoFlipMlWeight: Math.max(current.autoFlipMlWeight, 0.4),
+  autoFlipMlMinScore: Math.min(current.autoFlipMlMinScore, 15),
+  autoFlipMlMinConfidence: Math.min(current.autoFlipMlMinConfidence, 0.2),
+  autoFlipMlUseServer: true,
+  autoFlipMlExploration: true,
+  autoFlipExecutionMode: 'MEXC_LEAD_LAG',
+  autoFlipMexcCatchupRatio: Math.max(current.autoFlipMexcCatchupRatio, 0.68),
+  autoFlipMexcStopRatio: Math.min(current.autoFlipMexcStopRatio, 0.38)
 });

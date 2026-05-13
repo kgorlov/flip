@@ -1,5 +1,7 @@
 import { create } from 'zustand';
+import type { ScannerSettings } from '../core/config/defaultSettings';
 import type { Opportunity } from '../core/types/opportunity';
+import type { ScannerSnapshot } from '../core/types/scanner';
 import {
   type SandboxManualOrderInput,
   type SandboxManualPosition,
@@ -16,13 +18,19 @@ import {
   calculateSandboxSummary,
   markManualSandboxPositions,
   openManualSandboxPosition,
+  simulateMexcLeadLagTrade,
   simulateSandboxTrade
 } from '../engine/sandboxTradingEngine';
 import {
-  autoFlipProfitGuardState,
-  rankAutoFlipCandidates
+  autoFlipProfitGuardState
 } from '../engine/autoFlipEngine';
+import { rankAutoFlipCandidatesWithMl } from '../engine/autoFlipMlEngine';
 import { deriveProfitSeekingAutoFlipPatch } from '../engine/autoFlipSettingsEngine';
+
+interface AutoFlipRunContext {
+  snapshot?: ScannerSnapshot;
+  scannerSettings?: ScannerSettings;
+}
 
 interface SandboxTradingStore {
   initialized: boolean;
@@ -37,7 +45,12 @@ interface SandboxTradingStore {
   closeManualPosition: (positionId: string, exitPrice: number) => Promise<void>;
   closeAllManualPositions: (markPrices: Record<string, number>) => Promise<void>;
   markManualPositions: (markPrices: Record<string, number>) => void;
-  runAutoFlip: (opportunities: Opportunity[], sourceMode: 'LIVE' | 'MOCK', force?: boolean) => Promise<SandboxTrade[]>;
+  runAutoFlip: (
+    opportunities: Opportunity[],
+    sourceMode: 'LIVE' | 'MOCK',
+    force?: boolean,
+    context?: AutoFlipRunContext
+  ) => Promise<SandboxTrade[]>;
   updateSettings: (settings: Partial<SandboxTradingSettings>) => Promise<void>;
   clearTrades: () => Promise<void>;
   clearPositions: () => Promise<void>;
@@ -139,7 +152,7 @@ export const useSandboxTradingStore = create<SandboxTradingStore>((set, get) => 
     });
   },
 
-  runAutoFlip: async (opportunities, sourceMode, force = false) => {
+  runAutoFlip: async (opportunities, sourceMode, force = false, context = {}) => {
     const { settings, trades, positions, lastAutoFlipAtBySymbol } = get();
     if (!settings.autoFlipEnabled && !force) return [];
     const now = Date.now();
@@ -162,11 +175,27 @@ export const useSandboxTradingStore = create<SandboxTradingStore>((set, get) => 
     const guard = autoFlipProfitGuardState(trades, explorationSettings);
     if (!guard.allowed) return [];
 
-    const ranked = rankAutoFlipCandidates(opportunities, explorationSettings, trades, lastAutoFlipAtBySymbol, force, now);
+    const ranked = await rankAutoFlipCandidatesWithMl(
+      opportunities,
+      explorationSettings,
+      trades,
+      lastAutoFlipAtBySymbol,
+      force,
+      now,
+      context
+    );
     const warmupRanked =
       ranked.length > 0 || hasSessionAutoTrade
         ? ranked
-        : rankAutoFlipCandidates(opportunities, explorationSettings, trades, lastAutoFlipAtBySymbol, true, now);
+        : await rankAutoFlipCandidatesWithMl(
+            opportunities,
+            explorationSettings,
+            trades,
+            lastAutoFlipAtBySymbol,
+            true,
+            now,
+            context
+          );
     const candidates = warmupRanked
       .slice(0, explorationSettings.autoFlipMaxTradesPerCycle);
 
@@ -181,13 +210,26 @@ export const useSandboxTradingStore = create<SandboxTradingStore>((set, get) => 
       return [];
     }
 
-    const autoTrades = candidates.map((plan) => ({
-      ...simulateSandboxTrade(plan.opportunity, explorationSettings, sourceMode, 'AUTO_FLIP', now, plan.sizedNotionalUsdt),
-      autoFlipPriorityScore: plan.priorityScore,
-      expectedNetEdgePercent: plan.edge.netEdgePercent,
-      breakevenSpreadPercent: plan.edge.breakevenSpreadPercent,
-      autoFlipReason: plan.reasons[0] ?? 'Rule-based AutoFlip candidate'
-    }));
+    let balanceAfterUsdt = summaryFor(trades, explorationSettings, positions).equityUsdt;
+    const autoTrades = candidates.map((plan) => {
+      const trade = explorationSettings.autoFlipExecutionMode === 'MEXC_LEAD_LAG'
+        ? simulateMexcLeadLagTrade(plan.opportunity, explorationSettings, sourceMode, now, plan.sizedNotionalUsdt)
+        : simulateSandboxTrade(plan.opportunity, explorationSettings, sourceMode, 'AUTO_FLIP', now, plan.sizedNotionalUsdt);
+      if (trade.status !== 'REJECTED') balanceAfterUsdt += trade.netPnlUsdt;
+      return {
+        ...trade,
+        autoFlipPriorityScore: plan.priorityScore,
+        expectedNetEdgePercent: plan.edge.netEdgePercent,
+        breakevenSpreadPercent: plan.edge.breakevenSpreadPercent,
+        autoFlipReason: plan.reasons[0] ?? 'ML AutoFlip paper candidate',
+        mlScore: plan.mlScore,
+        mlCombinedScore: plan.mlCombinedScore,
+        mlConfidence: plan.mlConfidence,
+        mlModelVersion: plan.mlModelVersion,
+        mlDecisionSource: plan.mlDecisionSource,
+        balanceAfterUsdt
+      };
+    });
     const nextTrades = [...autoTrades, ...trades].slice(0, 500);
     const nextAutoFlipAtBySymbol = { ...lastAutoFlipAtBySymbol };
     candidates.forEach((plan) => {

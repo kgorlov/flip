@@ -27,7 +27,17 @@ export const DEFAULT_SANDBOX_TRADING_SETTINGS: SandboxTradingSettings = {
   autoFlipProfitGuardEnabled: true,
   autoFlipMinExpectedProfitUsdt: 0.08,
   autoFlipMaxDrawdownUsdt: 75,
-  autoFlipStopAfterLossStreak: 3
+  autoFlipStopAfterLossStreak: 3,
+  autoFlipMlEnabled: true,
+  autoFlipMlServerUrl: 'http://localhost:8765',
+  autoFlipMlWeight: 0.4,
+  autoFlipMlMinScore: 15,
+  autoFlipMlMinConfidence: 0.2,
+  autoFlipMlUseServer: true,
+  autoFlipMlExploration: true,
+  autoFlipExecutionMode: 'MEXC_LEAD_LAG',
+  autoFlipMexcCatchupRatio: 0.68,
+  autoFlipMexcStopRatio: 0.38
 };
 
 const SANDBOX_KEY = 'flipRadar.sandboxTrading';

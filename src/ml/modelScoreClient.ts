@@ -3,11 +3,19 @@ import type { MlFeatures, ModelScoreResponse, ModelServerHealth } from './modelT
 
 const modelFromFeatures = (features: MlFeatures): ModelScoreResponse => {
   const edgeScore = clamp(features.spreadPercent * 18 + features.spreadVelocity * 8 + features.spreadAcceleration * 4, 0, 38);
+  const leadLagScore = clamp(
+    features.lagSpreadAbs * 24 +
+      features.leadStrength * 0.22 +
+      Math.max(0, Math.abs(features.binanceReturn3) - Math.abs(features.mexcReturn3)) * 18 -
+      Math.max(0, features.mexcCatchupVelocity) * 4,
+    0,
+    28
+  );
   const executionScore = features.liquidityScore * 0.22 + features.activityScore * 0.18 + features.momentumStrength * 0.14;
   const persistenceScore = clamp(features.spreadPersistenceMs / 60, 0, 18);
   const latencyPenalty = clamp(Math.abs(features.latencyDiffMs) / 45, 0, 8);
   const riskPenalty = features.riskScore >= 80 ? 34 : features.riskScore >= 60 ? 18 : features.riskScore * 0.08;
-  const rawScore = clamp(edgeScore + executionScore + persistenceScore - latencyPenalty - riskPenalty, 0, 100);
+  const rawScore = clamp(edgeScore + leadLagScore + executionScore + persistenceScore - latencyPenalty - riskPenalty, 0, 100);
   return {
     probability: rawScore / 100,
     modelVersion: 'mock-linear-v1',

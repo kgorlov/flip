@@ -8,6 +8,8 @@ export default tseslint.config(
     ignores: [
       'dist',
       'node_modules',
+      'mlBackend/.venv',
+      'mlBackend/src/__pycache__',
       '.chrome-live-test-profile*',
       'chromeLiveTestProfile*',
       'chrome-live-test.log'

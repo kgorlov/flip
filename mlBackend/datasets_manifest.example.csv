@@ -1,0 +1,5 @@
+symbol,binance,mexc
+BTCUSDT,https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01.zip,../data/mexc/BTCUSDT-1m-2025-01.csv
+ETHUSDT,https://data.binance.vision/data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2025-01.zip,../data/mexc/ETHUSDT-1m-2025-01.csv
+SOLUSDT,https://data.binance.vision/data/spot/monthly/klines/SOLUSDT/1m/SOLUSDT-1m-2025-01.zip,../data/mexc/SOLUSDT-1m-2025-01.csv
+XRPUSDT,https://data.binance.vision/data/spot/monthly/klines/XRPUSDT/1m/XRPUSDT-1m-2025-01.zip,../data/mexc/XRPUSDT-1m-2025-01.csv

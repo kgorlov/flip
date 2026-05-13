@@ -3,18 +3,25 @@ import { selectAutoFlipOpportunities } from '../../engine/autoFlipCandidateEngin
 import { hasExecutableAutoFlipTrade } from '../../engine/autoFlipRuntimeEngine';
 import { useMarketStore } from '../../store/marketStore';
 import { useSandboxTradingStore } from '../../store/sandboxTradingStore';
+import { useSettingsStore } from '../../store/settingsStore';
 
 export default function AutoFlipRuntime() {
   const refreshMarket = useMarketStore((state) => state.refresh);
   const hydrateSandbox = useSandboxTradingStore((state) => state.hydrate);
   const settings = useSandboxTradingStore((state) => state.settings);
   const runAutoFlip = useSandboxTradingStore((state) => state.runAutoFlip);
+  const scannerSettings = useSettingsStore((state) => state.settings);
+  const loadScannerSettings = useSettingsStore((state) => state.load);
   const runningRef = useRef(false);
   const warmupForceRef = useRef(false);
 
   useEffect(() => {
     void hydrateSandbox();
   }, [hydrateSandbox]);
+
+  useEffect(() => {
+    void loadScannerSettings();
+  }, [loadScannerSettings]);
 
   useEffect(() => {
     if (!settings.autoFlipEnabled) {
@@ -34,7 +41,10 @@ export default function AutoFlipRuntime() {
         const sourceMode = snapshot.status.mockMode ? 'MOCK' : 'LIVE';
         const candidates = selectAutoFlipOpportunities(snapshot, settings);
         const forceWarmup = warmupForceRef.current && candidates.length > 0;
-        const createdTrades = await runAutoFlip(candidates, sourceMode, forceWarmup);
+        const createdTrades = await runAutoFlip(candidates, sourceMode, forceWarmup, {
+          snapshot,
+          scannerSettings
+        });
         if (forceWarmup && hasExecutableAutoFlipTrade(createdTrades)) warmupForceRef.current = false;
       } finally {
         runningRef.current = false;
@@ -48,7 +58,7 @@ export default function AutoFlipRuntime() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [refreshMarket, runAutoFlip, settings]);
+  }, [refreshMarket, runAutoFlip, scannerSettings, settings]);
 
   return null;
 }

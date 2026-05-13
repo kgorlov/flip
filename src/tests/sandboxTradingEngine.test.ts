@@ -6,6 +6,7 @@ import {
   calculateSandboxSummary,
   closeManualSandboxPosition,
   openManualSandboxPosition,
+  simulateMexcLeadLagTrade,
   simulateSandboxTrade
 } from '../engine/sandboxTradingEngine';
 
@@ -40,6 +41,39 @@ describe('sandboxTradingEngine', () => {
     expect(trade.grossPnlUsdt).toBeGreaterThan(0);
     expect(trade.netPnlUsdt).toBeLessThan(trade.grossPnlUsdt);
     expect(trade.returnPercent).toBeGreaterThan(0);
+  });
+
+  it('simulates MEXC lead-lag AutoFlip using Binance only as reference', () => {
+    const trade = simulateMexcLeadLagTrade(
+      { ...baseOpportunity, binancePrice: 102, mexcPrice: 100, direction: 'BUY_MEXC_SELL_BINANCE' },
+      DEFAULT_SANDBOX_TRADING_SETTINGS,
+      'MOCK',
+      10
+    );
+
+    expect(trade.status).toBe('FILLED');
+    expect(trade.executionMode).toBe('MEXC_LEAD_LAG');
+    expect(trade.leadLagSide).toBe('MEXC_LONG');
+    expect(trade.tradeExchange).toBe('mexc');
+    expect(trade.referenceExchange).toBe('binance');
+    expect(trade.buyExchange).toBe('mexc');
+    expect(trade.sellExchange).toBe('mexc');
+    expect(trade.targetMexcPrice).toBeGreaterThan(trade.entryMexcPrice ?? 0);
+  });
+
+  it('shorts MEXC in paper mode when Binance leads lower', () => {
+    const trade = simulateMexcLeadLagTrade(
+      baseOpportunity,
+      DEFAULT_SANDBOX_TRADING_SETTINGS,
+      'MOCK',
+      10
+    );
+
+    expect(trade.executionMode).toBe('MEXC_LEAD_LAG');
+    expect(trade.leadLagSide).toBe('MEXC_SHORT');
+    expect(trade.tradeExchange).toBe('mexc');
+    expect(trade.referenceExchange).toBe('binance');
+    expect(trade.targetMexcPrice).toBeLessThan(trade.entryMexcPrice ?? Number.POSITIVE_INFINITY);
   });
 
   it('rejects high-risk opportunities when sandbox rules require it', () => {

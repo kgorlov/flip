@@ -3,6 +3,12 @@ import type { ScannerSettings } from '../core/config/defaultSettings';
 import type { Opportunity } from '../core/types/opportunity';
 import type { ScannerSnapshot } from '../core/types/scanner';
 import { datasetRecorder, downloadDatasetText } from '../ml/datasetRecorder';
+import {
+  DEFAULT_ML_HELPER_URL,
+  MlHelperClient,
+  type MlHelperLogs,
+  type MlHelperStatus
+} from '../ml/mlHelperClient';
 import { ModelScoreClient } from '../ml/modelScoreClient';
 import type { MlOpportunityScore, ModelServerHealth } from '../ml/modelTypes';
 import { scoreOpportunityWithMl } from '../ml/mlScoringEngine';
@@ -15,6 +21,8 @@ interface MlStore {
   lastPrediction?: MlOpportunityScore;
   averageModelScore: number;
   modelHealth: ModelServerHealth;
+  helperStatus: MlHelperStatus;
+  helperLogs: string[];
   hydrate: () => Promise<void>;
   startRecording: () => Promise<void>;
   stopRecording: () => void;
@@ -22,6 +30,11 @@ interface MlStore {
   exportDataset: (format: 'jsonl' | 'csv') => Promise<void>;
   clearDataset: () => Promise<void>;
   testModelServer: (settings: ScannerSettings) => Promise<ModelServerHealth>;
+  refreshHelper: () => Promise<MlHelperStatus>;
+  trainModel: () => Promise<MlHelperStatus>;
+  startModelServer: () => Promise<MlHelperStatus>;
+  stopHelperProcesses: () => Promise<MlHelperStatus>;
+  refreshHelperLogs: () => Promise<MlHelperLogs>;
   scoreOpportunity: (
     opportunity: Opportunity,
     snapshot: ScannerSnapshot,
@@ -32,6 +45,19 @@ interface MlStore {
 let recordingTimer: number | undefined;
 let predictionCount = 0;
 let predictionScoreSum = 0;
+const helperClient = new MlHelperClient(DEFAULT_ML_HELPER_URL);
+const helperFallbackStatus: MlHelperStatus = {
+  ok: false,
+  phase: 'error',
+  trainingRunning: false,
+  serverRunning: false,
+  trained: false,
+  datasetPath: '../data/external_lead_lag_dataset.jsonl',
+  modelPath: 'mlBackend/models/flip_model.joblib',
+  lastError: 'ML helper not checked yet',
+  updatedAt: Date.now(),
+  metrics: {}
+};
 
 export const useMlStore = create<MlStore>((set, get) => ({
   initialized: false,
@@ -39,10 +65,17 @@ export const useMlStore = create<MlStore>((set, get) => ({
   datasetSize: 0,
   averageModelScore: 0,
   modelHealth: { ok: false, status: 'offline' },
+  helperStatus: helperFallbackStatus,
+  helperLogs: [],
 
   hydrate: async () => {
     const datasetSize = await datasetRecorder.size();
-    set({ initialized: true, datasetSize });
+    const health = await helperClient.health();
+    set({
+      initialized: true,
+      datasetSize,
+      helperStatus: health.status ?? helperFallbackStatus
+    });
   },
 
   startRecording: async () => {
@@ -86,6 +119,36 @@ export const useMlStore = create<MlStore>((set, get) => ({
     const health = await new ModelScoreClient(settings.mlServerUrl, false).health();
     set({ modelHealth: health });
     return health;
+  },
+
+  refreshHelper: async () => {
+    const helperStatus = await helperClient.status();
+    set({ helperStatus });
+    return helperStatus;
+  },
+
+  trainModel: async () => {
+    const helperStatus = await helperClient.train();
+    set({ helperStatus });
+    return helperStatus;
+  },
+
+  startModelServer: async () => {
+    const helperStatus = await helperClient.serve();
+    set({ helperStatus });
+    return helperStatus;
+  },
+
+  stopHelperProcesses: async () => {
+    const helperStatus = await helperClient.stop();
+    set({ helperStatus });
+    return helperStatus;
+  },
+
+  refreshHelperLogs: async () => {
+    const result = await helperClient.logs();
+    set({ helperLogs: result.logs });
+    return result;
   },
 
   scoreOpportunity: async (opportunity, snapshot, settings) => {

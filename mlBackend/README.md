@@ -34,6 +34,38 @@ python train.py --dataset ../data/dataset.jsonl
 
 The split is time-based, not random, to reduce lookahead bias.
 
+For the current MEXC lead-lag AutoFlip logic, prefer a paired Binance + MEXC dataset:
+
+```bash
+python train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml
+```
+
+## External Public Datasets
+
+You can pretrain from official exchange files before collecting your own live FLIP RADAR snapshots.
+
+```bash
+python import_external_dataset.py ^
+  --symbol BTCUSDT ^
+  --binance "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01.zip" ^
+  --mexc "../data/mexc/BTCUSDT-1m-2025-01.csv" ^
+  --mode lead-lag ^
+  --output "../data/external_lead_lag_dataset.jsonl"
+python train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml
+```
+
+Lead-lag mode labels whether MEXC moved toward the Binance-led price gap after the selected horizon. Binance is used as the reference market; the simulated trade is still only on MEXC. See `DATASETS.md` for source notes. Candle-derived datasets are useful for pretraining and testing, but live FLIP RADAR recordings are still better for orderbook and latency features.
+
+For many coins, use a CSV/JSON manifest and build one combined dataset:
+
+```bash
+python import_external_dataset.py ^
+  --manifest datasets_manifest.example.csv ^
+  --mode lead-lag ^
+  --output "../data/external_lead_lag_dataset.jsonl"
+python train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml
+```
+
 ## Serve
 
 ```bash

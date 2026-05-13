@@ -22,6 +22,7 @@ import {
 } from '../../engine/autoFlipEngine';
 import { deriveProfitSeekingAutoFlipPatch } from '../../engine/autoFlipSettingsEngine';
 import { deriveSandboxSettingsFromMarket } from '../../engine/sandboxAutoTuneEngine';
+import { ModelScoreClient } from '../../ml/modelScoreClient';
 import { useAppStore } from '../../store/appStore';
 import { useHotkeyStore } from '../../store/hotkeyStore';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -75,6 +76,7 @@ export default function SandboxPage() {
   const [manualLeverage, setManualLeverage] = useState(1);
   const [manualTakeProfit, setManualTakeProfit] = useState(1.2);
   const [manualStopLoss, setManualStopLoss] = useState(0.7);
+  const [modelServerOnline, setModelServerOnline] = useState(false);
   const markPricesRef = useRef<Record<string, number>>({});
   const openDirectionalPositionRef = useRef<(side: SandboxManualSide) => Promise<void>>();
 
@@ -90,6 +92,20 @@ export default function SandboxPage() {
     void loadScannerSettings();
   }, [loadScannerSettings]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const checkModelServer = async () => {
+      const health = await new ModelScoreClient(settings.autoFlipMlServerUrl, false).health();
+      if (!cancelled) setModelServerOnline(health.ok);
+    };
+    void checkModelServer();
+    const timer = setInterval(() => void checkModelServer(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [settings.autoFlipMlServerUrl]);
+
   const tradeSource = snapshot.status.mockMode ? 'MOCK' : 'LIVE';
   const availableSymbols = snapshot.markets.length > 0 ? snapshot.markets.map((market) => market.symbol) : snapshot.status.symbols;
   const selectedSymbol = manualSymbol || availableSymbols[0] || '';
@@ -99,16 +115,16 @@ export default function SandboxPage() {
     () => selectAutoFlipOpportunities(snapshot, settings),
     [settings, snapshot]
   );
-  const autoFlipStats = useMemo(() => summarizeTrades(trades.filter((trade) => trade.trigger === 'AUTO_FLIP')), [trades]);
+  const autoFlipTrades = useMemo(() => trades.filter((trade) => trade.trigger === 'AUTO_FLIP'), [trades]);
+  const autoFlipStats = useMemo(() => summarizeTrades(autoFlipTrades), [autoFlipTrades]);
   const sessionAutoFlipTrades = useMemo(
     () =>
-      trades.filter(
+      autoFlipTrades.filter(
         (trade) =>
-          trade.trigger === 'AUTO_FLIP' &&
           trade.status !== 'REJECTED' &&
           (settings.autoFlipSessionStartedAt <= 0 || trade.createdAt >= settings.autoFlipSessionStartedAt)
       ),
-    [settings.autoFlipSessionStartedAt, trades]
+    [autoFlipTrades, settings.autoFlipSessionStartedAt]
   );
   const lastAutoFlipTrade = sessionAutoFlipTrades[0];
   const profitGuard = useMemo(() => autoFlipProfitGuardState(trades, settings), [settings, trades]);
@@ -226,7 +242,10 @@ export default function SandboxPage() {
     const latestSnapshot = useMarketStore.getState().snapshot;
     const latestSettings = useSandboxTradingStore.getState().settings;
     const sourceMode = latestSnapshot.status.mockMode ? 'MOCK' : 'LIVE';
-    await runAutoFlip(selectAutoFlipOpportunities(latestSnapshot, latestSettings), sourceMode, true);
+    await runAutoFlip(selectAutoFlipOpportunities(latestSnapshot, latestSettings), sourceMode, true, {
+      snapshot: latestSnapshot,
+      scannerSettings: useSettingsStore.getState().settings
+    });
   }, [refreshMarket, runAutoFlip]);
 
   const setAutoFlipRuntime = useCallback(async (enabled: boolean) => {
@@ -330,6 +349,7 @@ export default function SandboxPage() {
         clearPositions={clearPositions}
         settings={settings}
         autoFlipStats={autoFlipStats}
+        autoFlipTrades={autoFlipTrades}
         autoFlipPlans={autoFlipPlans}
         blockedAutoFlipPlans={blockedAutoFlipPlans}
         profitGuard={profitGuard}
@@ -337,6 +357,7 @@ export default function SandboxPage() {
         feedbackReason={autoFlipFeedback.reason}
         candidateCount={autoFlipInput.length}
         lastAutoFlipTrade={lastAutoFlipTrade}
+        modelServerOnline={modelServerOnline}
         sourceMode={tradeSource}
         onSetAutoFlipEnabled={setAutoFlipRuntime}
         hotkeySettings={hotkeySettings}
@@ -369,9 +390,15 @@ function ManualTradingSection({
   clearPositions,
   settings,
   autoFlipStats,
+  autoFlipTrades,
   autoFlipPlans,
   blockedAutoFlipPlans,
   profitGuard,
+  modeLabel,
+  feedbackReason,
+  candidateCount,
+  lastAutoFlipTrade,
+  modelServerOnline,
   sourceMode,
   onSetAutoFlipEnabled,
   hotkeySettings,
@@ -398,9 +425,15 @@ function ManualTradingSection({
   clearPositions: () => Promise<void>;
   settings: SandboxTradingSettings;
   autoFlipStats: ReturnType<typeof summarizeTrades>;
+  autoFlipTrades: SandboxTrade[];
   autoFlipPlans: AutoFlipPlan[];
   blockedAutoFlipPlans: AutoFlipPlan[];
   profitGuard: AutoFlipGuardState;
+  modeLabel: string;
+  feedbackReason: string;
+  candidateCount: number;
+  lastAutoFlipTrade?: SandboxTrade;
+  modelServerOnline: boolean;
   sourceMode: 'LIVE' | 'MOCK';
   onSetAutoFlipEnabled: (enabled: boolean) => Promise<void>;
   hotkeySettings: HotkeySettings;
@@ -577,9 +610,15 @@ function ManualTradingSection({
       <AutoFlipPanel
         settings={settings}
         autoFlipStats={autoFlipStats}
+        autoFlipTrades={autoFlipTrades}
         autoFlipPlans={autoFlipPlans}
         blockedAutoFlipPlans={blockedAutoFlipPlans}
         profitGuard={profitGuard}
+        modeLabel={modeLabel}
+        feedbackReason={feedbackReason}
+        candidateCount={candidateCount}
+        lastAutoFlipTrade={lastAutoFlipTrade}
+        modelServerOnline={modelServerOnline}
         sourceMode={sourceMode}
         onSetAutoFlipEnabled={onSetAutoFlipEnabled}
       />
@@ -750,6 +789,7 @@ function CompactBookRow({ level, side }: { level: OrderbookLevel; side: 'bid' | 
 function AutoFlipPanel({
   settings,
   autoFlipStats,
+  autoFlipTrades,
   autoFlipPlans,
   blockedAutoFlipPlans,
   profitGuard,
@@ -757,11 +797,13 @@ function AutoFlipPanel({
   feedbackReason,
   candidateCount,
   lastAutoFlipTrade,
+  modelServerOnline,
   sourceMode,
   onSetAutoFlipEnabled
 }: {
   settings: SandboxTradingSettings;
   autoFlipStats: ReturnType<typeof summarizeTrades>;
+  autoFlipTrades: SandboxTrade[];
   autoFlipPlans: AutoFlipPlan[];
   blockedAutoFlipPlans: AutoFlipPlan[];
   profitGuard: AutoFlipGuardState;
@@ -769,9 +811,26 @@ function AutoFlipPanel({
   feedbackReason: string;
   candidateCount: number;
   lastAutoFlipTrade?: SandboxTrade;
+  modelServerOnline: boolean;
   sourceMode: 'LIVE' | 'MOCK';
   onSetAutoFlipEnabled: (enabled: boolean) => Promise<void>;
 }) {
+  const recentAutoFlipTrades = autoFlipTrades.slice(0, 6);
+  const mlStatus = !settings.autoFlipMlEnabled
+    ? 'Rule Only'
+    : lastAutoFlipTrade?.mlDecisionSource === 'server'
+      ? 'ML Trading'
+      : lastAutoFlipTrade?.mlDecisionSource === 'fallback'
+        ? 'ML Fallback'
+        : settings.autoFlipEnabled
+          ? 'Waiting Data'
+          : 'Rule Only';
+  const mlStatusClass = mlStatus === 'ML Trading'
+    ? 'border-radar-green/30 bg-radar-green/10 text-radar-green'
+    : mlStatus === 'ML Fallback' || mlStatus === 'Waiting Data'
+      ? 'border-radar-yellow/30 bg-radar-yellow/10 text-radar-yellow'
+      : 'border-white/10 bg-white/5 text-slate-400';
+
   return (
     <div className="glass-panel rounded-lg p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
@@ -837,13 +896,20 @@ function AutoFlipPanel({
               label="Last auto"
               value={lastAutoFlipTrade ? `${lastAutoFlipTrade.symbol} ${formatSignedCurrency(lastAutoFlipTrade.netPnlUsdt)}` : 'none'}
             />
+            <MiniStat label="ML" value={mlStatus} />
+            <MiniStat label="ML server" value={modelServerOnline ? 'online' : 'offline'} />
+            <MiniStat label="ML score" value={lastAutoFlipTrade?.mlScore !== undefined ? lastAutoFlipTrade.mlScore.toFixed(0) : 'N/A'} />
+            <MiniStat label="Combined" value={lastAutoFlipTrade?.mlCombinedScore !== undefined ? lastAutoFlipTrade.mlCombinedScore.toFixed(0) : 'N/A'} />
+            <MiniStat label="Conf" value={lastAutoFlipTrade?.mlConfidence !== undefined ? formatPercent(lastAutoFlipTrade.mlConfidence * 100, 0) : 'N/A'} />
+            <MiniStat label="Model" value={lastAutoFlipTrade?.mlModelVersion ?? 'waiting'} />
+            <MiniStat label="Server" value={settings.autoFlipMlServerUrl.replace(/^https?:\/\//, '')} />
           </div>
         </div>
 
         <div className="rounded-md border border-white/10 bg-black/20 p-3">
           <div className="mb-3 flex items-center justify-between text-xs">
             <span className="font-semibold uppercase text-slate-400">Algorithm queue</span>
-            <span className="font-semibold text-radar-blue">{autoFlipPlans.length} executable</span>
+            <span className={`rounded-md border px-2 py-1 font-semibold ${mlStatusClass}`}>{mlStatus}</span>
           </div>
           <div className="grid grid-cols-3 gap-2">
             {autoFlipPlans.slice(0, 3).map((plan) => (
@@ -875,6 +941,55 @@ function AutoFlipPanel({
               </div>
             )}
           </div>
+        </div>
+      </div>
+      <div className="mt-4 rounded-md border border-white/10 bg-black/20 p-3">
+        <div className="mb-3 flex items-center justify-between text-xs">
+          <span className="font-semibold uppercase text-slate-400">AutoFlip paper trades</span>
+          <span className="font-semibold text-radar-blue">{recentAutoFlipTrades.length} latest</span>
+        </div>
+        <div className="space-y-2">
+          {recentAutoFlipTrades.map((trade) => {
+            const pnlTone = trade.netPnlUsdt >= 0 ? 'text-radar-green' : 'text-radar-red';
+            return (
+              <div key={trade.id} className="grid grid-cols-[1fr_1.4fr_0.8fr_0.8fr] items-center gap-3 rounded-md border border-white/10 bg-white/5 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-slate-100">{trade.symbol}</div>
+                  <div className="mt-1 text-[10px] text-slate-500">{formatClockTime(trade.createdAt)} | {trade.status}</div>
+                </div>
+                <div className="min-w-0">
+                  {trade.executionMode === 'MEXC_LEAD_LAG' ? (
+                    <>
+                      <div className="truncate font-mono text-[11px] text-radar-green">{trade.leadLagSide === 'MEXC_LONG' ? 'BUY MEXC' : 'SELL MEXC'}</div>
+                      <div className="truncate font-mono text-[11px] text-radar-blue">BINANCE LEAD</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="truncate font-mono text-[11px] text-radar-green">BUY {trade.buyExchange.toUpperCase()}</div>
+                      <div className="truncate font-mono text-[11px] text-radar-red">SELL {trade.sellExchange.toUpperCase()}</div>
+                    </>
+                  )}
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">{trade.executionMode === 'MEXC_LEAD_LAG' ? 'Catch-up / ML' : 'Spread / ML'}</div>
+                  <div className="font-semibold text-slate-100">
+                    {formatPercent(trade.expectedCatchupPercent ?? trade.entrySpreadPercent)} / {trade.mlCombinedScore !== undefined ? trade.mlCombinedScore.toFixed(0) : 'rule'}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className={`text-sm font-bold ${pnlTone}`}>{formatSignedCurrency(trade.netPnlUsdt)}</div>
+                  <div className="text-[10px] text-slate-500">
+                    Bal {formatCurrency(trade.balanceAfterUsdt ?? settings.startingBalanceUsdt + trade.netPnlUsdt)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {recentAutoFlipTrades.length === 0 && (
+            <div className="rounded-md border border-white/10 bg-white/5 p-4 text-center text-xs text-slate-400">
+              AutoFlip is waiting for the first executable paper BUY/SELL.
+            </div>
+          )}
         </div>
       </div>
     </div>

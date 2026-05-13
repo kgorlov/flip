@@ -37,7 +37,25 @@ const columns: Array<keyof MarketDatasetRecord> = [
   'riskScore',
   'latencyBinanceMs',
   'latencyMexcMs',
-  'finalRuleScore'
+  'finalRuleScore',
+  'leadLagSignal',
+  'binanceReturn1',
+  'binanceReturn3',
+  'binanceReturn5',
+  'mexcReturn1',
+  'mexcReturn3',
+  'mexcReturn5',
+  'lagSpreadSigned',
+  'lagSpreadAbs',
+  'lagSpreadVelocity',
+  'lagSpreadAcceleration',
+  'leadStrength',
+  'mexcCatchupVelocity',
+  'volumeRatio',
+  'tradeCountRatio',
+  'volatilityDiff',
+  'catchupTargetPercent',
+  'stopMovePercent'
 ];
 
 const csvCell = (value: string | number): string => {

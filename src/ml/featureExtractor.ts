@@ -70,6 +70,31 @@ const spreadAcceleration = (details: OpportunityDetails | undefined): number => 
   return latestVelocity - previousVelocity;
 };
 
+const exchangeReturn = (
+  details: OpportunityDetails | undefined,
+  exchange: 'binance' | 'mexc',
+  steps: number,
+  currentPrice: number
+): number => {
+  const points = details?.spreadHistory ?? [];
+  if (points.length <= steps) return 0;
+  const previous = points[points.length - 1 - steps];
+  const previousPrice = exchange === 'binance' ? previous.binancePrice : previous.mexcPrice;
+  return safeDiv(currentPrice - previousPrice, previousPrice) * 100;
+};
+
+const leadLagFromPrices = (
+  binancePrice: number,
+  mexcPrice: number
+): Pick<MarketDatasetRecord, 'leadLagSignal' | 'lagSpreadSigned' | 'lagSpreadAbs'> => {
+  const lagSpreadSigned = safeDiv(binancePrice - mexcPrice, mexcPrice) * 100;
+  return {
+    leadLagSignal: lagSpreadSigned >= 0 ? 1 : -1,
+    lagSpreadSigned,
+    lagSpreadAbs: Math.abs(lagSpreadSigned)
+  };
+};
+
 export const findOpportunityContext = (
   snapshot: ScannerSnapshot,
   opportunity: Opportunity
@@ -98,6 +123,23 @@ export const extractDatasetRecord = (
   const riskScore = riskScoreFor(opportunity.estimatedExecutionRisk);
   const latencyBinanceMs = Math.max(0, timestamp - (context.binanceOrderbook?.updatedAt ?? opportunity.updatedAt));
   const latencyMexcMs = Math.max(0, timestamp - (context.mexcOrderbook?.updatedAt ?? opportunity.updatedAt));
+  const leadLag = leadLagFromPrices(opportunity.binancePrice, opportunity.mexcPrice);
+  const binanceReturn1 = exchangeReturn(context.details, 'binance', 1, opportunity.binancePrice);
+  const binanceReturn3 = exchangeReturn(context.details, 'binance', 3, opportunity.binancePrice);
+  const binanceReturn5 = exchangeReturn(context.details, 'binance', 5, opportunity.binancePrice);
+  const mexcReturn1 = exchangeReturn(context.details, 'mexc', 1, opportunity.mexcPrice);
+  const mexcReturn3 = exchangeReturn(context.details, 'mexc', 3, opportunity.mexcPrice);
+  const mexcReturn5 = exchangeReturn(context.details, 'mexc', 5, opportunity.mexcPrice);
+  const lagSpreadVelocity = opportunity.spreadVelocity * leadLag.leadLagSignal;
+  const lagSpreadAcceleration = spreadAcceleration(context.details) * leadLag.leadLagSignal;
+  const leadStrength = clamp(
+    Math.abs(binanceReturn1) * 28 +
+      Math.abs(binanceReturn3) * 18 +
+      Math.max(0, Math.abs(binanceReturn3) - Math.abs(mexcReturn3)) * 25 +
+      leadLag.lagSpreadAbs * 12,
+    0,
+    100
+  );
 
   return {
     timestamp,
@@ -129,7 +171,28 @@ export const extractDatasetRecord = (
     riskScore,
     latencyBinanceMs,
     latencyMexcMs,
-    finalRuleScore: opportunity.finalScore
+    finalRuleScore: opportunity.finalScore,
+    leadLagSignal: leadLag.leadLagSignal,
+    binanceReturn1,
+    binanceReturn3,
+    binanceReturn5,
+    mexcReturn1,
+    mexcReturn3,
+    mexcReturn5,
+    lagSpreadSigned: leadLag.lagSpreadSigned,
+    lagSpreadAbs: leadLag.lagSpreadAbs,
+    lagSpreadVelocity,
+    lagSpreadAcceleration,
+    leadStrength,
+    mexcCatchupVelocity: mexcReturn1 * leadLag.leadLagSignal - binanceReturn1 * leadLag.leadLagSignal,
+    volumeRatio: safeDiv(binanceDepthUsd, Math.max(1, mexcDepthUsd)),
+    tradeCountRatio: safeDiv(
+      tradesPerSecond * clamp(0.5 + binanceImbalance / 200, 0.1, 0.9),
+      Math.max(1e-9, tradesPerSecond * clamp(0.5 + mexcImbalance / 200, 0.1, 0.9))
+    ),
+    volatilityDiff: volatilityWindow(context.details, 60_000, timestamp) - volatilityWindow(context.details, 300_000, timestamp),
+    catchupTargetPercent: leadLag.lagSpreadAbs * 0.55,
+    stopMovePercent: leadLag.lagSpreadAbs * 0.45
   };
 };
 
@@ -149,7 +212,25 @@ export const extractFeaturesFromRecord = (record: MarketDatasetRecord): MlFeatur
   activityScore: record.activityScore,
   riskScore: record.riskScore,
   latencyDiffMs: record.latencyBinanceMs - record.latencyMexcMs,
-  finalRuleScore: record.finalRuleScore
+  finalRuleScore: record.finalRuleScore,
+  leadLagSignal: record.leadLagSignal,
+  binanceReturn1: record.binanceReturn1,
+  binanceReturn3: record.binanceReturn3,
+  binanceReturn5: record.binanceReturn5,
+  mexcReturn1: record.mexcReturn1,
+  mexcReturn3: record.mexcReturn3,
+  mexcReturn5: record.mexcReturn5,
+  lagSpreadSigned: record.lagSpreadSigned,
+  lagSpreadAbs: record.lagSpreadAbs,
+  lagSpreadVelocity: record.lagSpreadVelocity,
+  lagSpreadAcceleration: record.lagSpreadAcceleration,
+  leadStrength: record.leadStrength,
+  mexcCatchupVelocity: record.mexcCatchupVelocity,
+  volumeRatio: record.volumeRatio,
+  tradeCountRatio: record.tradeCountRatio,
+  volatilityDiff: record.volatilityDiff,
+  catchupTargetPercent: record.catchupTargetPercent,
+  stopMovePercent: record.stopMovePercent
 });
 
 export const extractFeatures = (

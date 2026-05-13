@@ -6,10 +6,15 @@
   "description": "FLIP RADAR - realtime Binance/MEXC spread scanner Chrome Extension MV3.",
   "scripts": {
     "dev": "vite build --watch --mode development",
+    "dev:site": "vite --host 127.0.0.1 --port 5173",
     "build": "vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "ml:helper": "node --experimental-strip-types tools/ml-helper-server.ts",
+    "ml:server": "cd mlBackend && .venv\\Scripts\\python.exe model_server.py",
+    "ml:train": "cd mlBackend && .venv\\Scripts\\python.exe train.py --dataset ../data/external_rest_dataset.jsonl --config config_external.yaml",
+    "ml:train:leadlag": "cd mlBackend && .venv\\Scripts\\python.exe train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml"
   },
   "dependencies": {
     "framer-motion": "^11.15.0",

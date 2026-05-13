@@ -5,6 +5,7 @@ import {
   type SandboxExchange,
   type SandboxPortfolioSummary,
   type SandboxTrade,
+  type SandboxLeadLagSide,
   type SandboxTradeTrigger,
   type SandboxTradingSettings
 } from '../core/types/sandboxTrading';
@@ -32,6 +33,9 @@ const exchangesForDirection = (
 
 const priceForExchange = (opportunity: Opportunity, exchange: SandboxExchange): number =>
   exchange === 'binance' ? opportunity.binancePrice : opportunity.mexcPrice;
+
+const mexcLeadLagSideFor = (opportunity: Opportunity): SandboxLeadLagSide =>
+  opportunity.binancePrice >= opportunity.mexcPrice ? 'MEXC_LONG' : 'MEXC_SHORT';
 
 const sideMultiplier = (side: SandboxManualPosition['side']): 1 | -1 => (side === 'LONG' ? 1 : -1);
 
@@ -202,6 +206,101 @@ export const simulateSandboxTrade = (
     exitConfidence: exitStrategy.confidence,
     sourceMode,
     createdAt: now
+  };
+};
+
+export const simulateMexcLeadLagTrade = (
+  opportunity: Opportunity,
+  settings: SandboxTradingSettings,
+  sourceMode: 'LIVE' | 'MOCK',
+  now = Date.now(),
+  requestedNotionalOverrideUsdt?: number
+): SandboxTrade => {
+  if (opportunity.binancePrice <= 0 || opportunity.mexcPrice <= 0 || opportunity.spreadPercent <= 0) {
+    return rejectTrade(opportunity, settings, sourceMode, 'AUTO_FLIP', now, 'Invalid MEXC lead-lag quote', requestedNotionalOverrideUsdt);
+  }
+
+  const requestedNotionalUsdt = clamp(
+    requestedNotionalOverrideUsdt ?? settings.defaultNotionalUsdt,
+    0,
+    settings.maxNotionalUsdt
+  );
+  if (requestedNotionalUsdt <= 0) {
+    return rejectTrade(opportunity, settings, sourceMode, 'AUTO_FLIP', now, 'Requested notional is zero', requestedNotionalOverrideUsdt);
+  }
+
+  const side = mexcLeadLagSideFor(opportunity);
+  const directionSign = side === 'MEXC_LONG' ? 1 : -1;
+  const rawEntryPrice = opportunity.mexcPrice;
+  const referenceBinancePrice = opportunity.binancePrice;
+  const rawGap = referenceBinancePrice - rawEntryPrice;
+  const targetGapCapture = Math.abs(rawGap) * clamp(settings.autoFlipMexcCatchupRatio, 0.1, 1);
+  const stopGapMove = Math.abs(rawGap) * clamp(settings.autoFlipMexcStopRatio, 0.05, 1);
+  const targetMexcPrice = rawEntryPrice + directionSign * targetGapCapture;
+  const stopMexcPrice = rawEntryPrice - directionSign * stopGapMove;
+  const liquidityFillRatio = clamp(opportunity.liquidityScore / 70, 0.18, 1);
+  const fillRatio = clamp(Math.min(liquidityFillRatio, riskFillRatio[opportunity.estimatedExecutionRisk]), 0, 1);
+  const filledNotionalUsdt = requestedNotionalUsdt * fillRatio;
+  const totalSlippageBps =
+    settings.slippageBps +
+    riskSlippageBps[opportunity.estimatedExecutionRisk] +
+    Math.max(0, 55 - opportunity.liquidityScore) * 0.18;
+  const slippageRate = totalSlippageBps / 10_000;
+  const entryMexcPrice = rawEntryPrice * (1 + directionSign * slippageRate);
+  const filledBaseQuantity = safeDiv(filledNotionalUsdt, entryMexcPrice);
+  const exitMexcPrice = targetMexcPrice * (1 - directionSign * slippageRate);
+  const grossPnlUsdt = cleanZero((exitMexcPrice - entryMexcPrice) * filledBaseQuantity * directionSign);
+  const effectiveFeeBps = opportunity.feeLeverage?.zeroFeeExchanges.includes('mexc')
+    ? 0
+    : opportunity.feeLeverage?.effectiveTakerFeeBps ?? settings.feeBps * 2;
+  const feesUsdt = filledNotionalUsdt * (effectiveFeeBps / 10_000);
+  const netPnlUsdt = grossPnlUsdt - feesUsdt;
+  const estimatedSlippageUsdt = requestedNotionalUsdt * (totalSlippageBps / 10_000) * 2;
+  const exitStrategy = analyzeExitStrategy(opportunity, settings);
+  const expectedCatchupPercent = safeDiv(targetGapCapture, rawEntryPrice) * 100;
+
+  return {
+    id: crypto.randomUUID(),
+    opportunityId: opportunity.id,
+    symbol: opportunity.symbol,
+    direction: opportunity.direction,
+    status: fillRatio >= 0.999 ? 'FILLED' : 'PARTIAL',
+    requestedNotionalUsdt,
+    filledNotionalUsdt,
+    filledBaseQuantity,
+    buyExchange: 'mexc',
+    sellExchange: 'mexc',
+    buyPrice: side === 'MEXC_LONG' ? entryMexcPrice : exitMexcPrice,
+    sellPrice: side === 'MEXC_LONG' ? exitMexcPrice : entryMexcPrice,
+    entrySpreadPercent: opportunity.spreadPercent,
+    finalScore: opportunity.finalScore,
+    risk: opportunity.estimatedExecutionRisk,
+    feeBps: effectiveFeeBps,
+    slippageBps: totalSlippageBps,
+    feesUsdt,
+    estimatedSlippageUsdt,
+    grossPnlUsdt,
+    netPnlUsdt,
+    returnPercent: safeDiv(netPnlUsdt, filledNotionalUsdt) * 100,
+    fillRatio,
+    trigger: 'AUTO_FLIP',
+    takeProfitSpreadPercent: exitStrategy.takeProfitSpreadPercent,
+    stopLossSpreadPercent: exitStrategy.stopLossSpreadPercent,
+    takeProfitNetUsdt: exitStrategy.takeProfitNetUsdt,
+    stopLossNetUsdt: exitStrategy.stopLossNetUsdt,
+    riskReward: exitStrategy.riskReward,
+    exitConfidence: exitStrategy.confidence,
+    sourceMode,
+    createdAt: now,
+    executionMode: 'MEXC_LEAD_LAG',
+    leadLagSide: side,
+    tradeExchange: 'mexc',
+    referenceExchange: 'binance',
+    entryMexcPrice,
+    referenceBinancePrice,
+    targetMexcPrice,
+    stopMexcPrice,
+    expectedCatchupPercent
   };
 };
 

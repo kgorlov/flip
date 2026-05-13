@@ -11,6 +11,15 @@ def build_labels(
     min_activity_score: float = 55,
     max_risk_score: float = 60,
 ) -> pd.DataFrame:
+    if "target" in frame.columns:
+        data = frame.sort_values(["symbol", "timestamp"]).copy()
+        data["target"] = data["target"].astype(int)
+        if "labelReason" not in data.columns:
+            data["labelReason"] = "provided target"
+        if "horizonMs" not in data.columns:
+            data["horizonMs"] = horizon_ms
+        return data.reset_index(drop=True)
+
     data = frame.sort_values(["symbol", "timestamp"]).copy()
     labels: list[int] = []
     reasons: list[str] = []

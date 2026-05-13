@@ -41,6 +41,24 @@ export interface MarketDatasetRecord {
   latencyBinanceMs: number;
   latencyMexcMs: number;
   finalRuleScore: number;
+  leadLagSignal: number;
+  binanceReturn1: number;
+  binanceReturn3: number;
+  binanceReturn5: number;
+  mexcReturn1: number;
+  mexcReturn3: number;
+  mexcReturn5: number;
+  lagSpreadSigned: number;
+  lagSpreadAbs: number;
+  lagSpreadVelocity: number;
+  lagSpreadAcceleration: number;
+  leadStrength: number;
+  mexcCatchupVelocity: number;
+  volumeRatio: number;
+  tradeCountRatio: number;
+  volatilityDiff: number;
+  catchupTargetPercent: number;
+  stopMovePercent: number;
 }
 
 export interface MlFeatures {
@@ -60,6 +78,24 @@ export interface MlFeatures {
   riskScore: number;
   latencyDiffMs: number;
   finalRuleScore: number;
+  leadLagSignal: number;
+  binanceReturn1: number;
+  binanceReturn3: number;
+  binanceReturn5: number;
+  mexcReturn1: number;
+  mexcReturn3: number;
+  mexcReturn5: number;
+  lagSpreadSigned: number;
+  lagSpreadAbs: number;
+  lagSpreadVelocity: number;
+  lagSpreadAcceleration: number;
+  leadStrength: number;
+  mexcCatchupVelocity: number;
+  volumeRatio: number;
+  tradeCountRatio: number;
+  volatilityDiff: number;
+  catchupTargetPercent: number;
+  stopMovePercent: number;
 }
 
 export interface ModelScoreResponse {

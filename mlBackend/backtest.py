@@ -40,20 +40,25 @@ def main():
     args = parser.parse_args()
 
     config = load_config(args.config)
+    backtest_config = config.get("backtest", {})
+    min_rule_score = backtest_config.get("min_rule_score", 60)
+    ml_score_threshold = backtest_config.get("ml_score_threshold", 62)
+    risk_penalty_threshold = backtest_config.get("risk_penalty_threshold", 60)
+    risk_penalty = backtest_config.get("risk_penalty", 35)
     raw = load_dataset(args.dataset)
     frame = engineer_features(build_labels(raw, **config["dataset"]))
     bundle = joblib.load(args.model)
     probabilities = bundle["model"].predict_proba(frame[FEATURE_COLUMNS])[:, 1]
 
     rule_only = (
-        (frame["finalRuleScore"] >= 60)
+        (frame["finalRuleScore"] >= min_rule_score)
         & (frame["spreadPercent"] >= config["dataset"]["min_net_spread"])
         & (frame["liquidityScore"] > config["dataset"]["min_liquidity_score"])
         & (frame["activityScore"] > config["dataset"]["min_activity_score"])
         & (frame["riskScore"] < config["dataset"]["max_risk_score"])
     )
-    ml_assisted_score = frame["finalRuleScore"] * 0.7 + probabilities * 100 * 0.3 - np.where(frame["riskScore"] >= 60, 35, 0)
-    ml_assisted = rule_only & (ml_assisted_score >= 62)
+    ml_assisted_score = frame["finalRuleScore"] * 0.7 + probabilities * 100 * 0.3 - np.where(frame["riskScore"] >= risk_penalty_threshold, risk_penalty, 0)
+    ml_assisted = rule_only & (ml_assisted_score >= ml_score_threshold)
 
     for result in [
         summarize("rule_based_only", rule_only, frame["target"], frame),

@@ -223,6 +223,40 @@ Backtest compares rule-only ranking with ML-assisted ranking and prints accepted
 
 Why not real auto trading yet: before any live execution, the system needs execution adapters, exchange-specific order validation, kill switch, idempotency keys, balance/risk limits, account-tier fee validation, reconciliation, and a long paper-forward test. The current ML layer is only a ranking and quality-prediction layer.
 
+### External datasets
+
+The ML backend can also pretrain from public exchange files, so you do not have to start with an empty local recorder:
+
+- Binance Data Vision: official public spot klines/trades/aggTrades archives.
+- MEXC Historical Market Data: official downloadable market-data CSV files when available.
+- Paid depth vendors such as Crypto Lake/Tardis-style feeds can be used later for orderbook-grade labels if their license allows it.
+
+Convert Binance + MEXC candle files into FLIP RADAR JSONL:
+
+```bash
+cd mlBackend
+python import_external_dataset.py ^
+  --symbol BTCUSDT ^
+  --binance "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01.zip" ^
+  --mexc "../data/mexc/BTCUSDT-1m-2025-01.csv" ^
+  --mode lead-lag ^
+  --output "../data/external_lead_lag_dataset.jsonl"
+python train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml
+```
+
+Lead-lag datasets are built from two synchronized files: one Binance file and one MEXC file for the same symbol and interval. Binance is treated as the reference market; the label is positive when MEXC catches up toward the Binance-led gap within the training horizon. These converted files approximate liquidity, activity and risk from candles. They are useful for pretraining and smoke tests; live FLIP RADAR recording is still the better source for orderbook imbalance, latency and execution-quality labels.
+
+For a stronger dataset, use several coins in one manifest:
+
+```bash
+cd mlBackend
+python import_external_dataset.py ^
+  --manifest datasets_manifest.example.csv ^
+  --mode lead-lag ^
+  --output "../data/external_lead_lag_dataset.jsonl"
+python train.py --dataset ../data/external_lead_lag_dataset.jsonl --config config_lead_lag.yaml
+```
+
 ## Sandbox Trading
 
 Sandbox trading is a local paper-trading layer:
@@ -245,11 +279,11 @@ AutoFlip paper trades use current live scanner candidates, select the buy/sell e
 
 Paper results persist in Chrome/local storage for PnL, guard state and training, but the old Paper execution queue and Paper trade ledger are hidden from the Sandbox UI.
 
-Auto Flip can run against the live market feed while still remaining paper-only. The current engine is deterministic rather than ML-based: it ranks by net edge after fees/slippage/risk buffer, confidence, liquidity, activity, persistence, 0-fee priority and cooldown. Profit guard pauses the loop on configured drawdown or loss streak. This cannot guarantee real or simulated profit.
+Auto Flip can run against the live market feed while still remaining paper-only. The current MEXC lead-lag mode trades only on MEXC while using Binance as the faster reference market. When Binance is above MEXC it simulates a MEXC long; when Binance is below MEXC it simulates a MEXC short. The ML layer can rank these paper candidates by lead-lag quality, but it cannot place real orders or guarantee real or simulated profit. Profit guard pauses the loop on configured drawdown or loss streak.
 
 Sandbox rules live in Settings, not on the Sandbox trading surface. Use Settings -> Sandbox rules to adjust notional, fees, slippage, cooldown, minimum net edge, confidence, liquidity/activity thresholds, persistence, quote age and profit guard. The `Auto-tune market` button reads the current live scanner snapshot and updates both scanner filters and paper AutoFlip rules: min spread, activity, liquidity, trades/min, volume, scan interval, persistence, slippage, notional sizing, cooldown and profit guard. Auto-tune applies a defensive, balanced or aggressive paper profile. It never enables real exchange execution.
 
-When AutoFlip is switched `ON`, FLIP RADAR starts a fresh paper session, applies a profit-seeking sandbox profile, and immediately runs a warmup scan. Old AutoFlip losses no longer block a new session. The profile lowers soft gates such as final score, confidence, liquidity/activity, persistence and cooldown so the sandbox can open paper flips when a positive net edge exists. Hard gates remain: high execution risk, bad orderbook health and spread below fee/slippage breakeven are still rejected.
+When AutoFlip is switched `ON`, FLIP RADAR starts a fresh paper session, applies an exploratory profit-seeking sandbox profile, and immediately runs a warmup scan. Old AutoFlip losses no longer block a new session. The profile lowers soft gates such as final score, confidence, liquidity/activity, persistence and cooldown so the sandbox can open paper flips. In warmup it may also paper-trade risky candidates to learn from both profit and loss. Hard gates remain only for invalid prices, zero spread and strongly stale quotes.
 
 Manual LONG/SHORT paper positions do not charge fees by default, so opening and closing at the same mark price leaves equity unchanged. Enable `Manual fees` in Settings when you want manual positions to include entry and exit fee simulation. AutoFlip/two-leg flip simulations still include their configured execution costs.
 

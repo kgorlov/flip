@@ -380,10 +380,22 @@ function SandboxRulesPanel({
         <NumberField label="Min expected $" value={settings.autoFlipMinExpectedProfitUsdt} step={0.25} onChange={(value) => onUpdate({ autoFlipMinExpectedProfitUsdt: value })} />
         <NumberField label="Max drawdown $" value={settings.autoFlipMaxDrawdownUsdt} step={5} onChange={(value) => onUpdate({ autoFlipMaxDrawdownUsdt: value })} />
         <NumberField label="Loss streak stop" value={settings.autoFlipStopAfterLossStreak} step={1} onChange={(value) => onUpdate({ autoFlipStopAfterLossStreak: value })} />
+        <div className="col-span-2">
+          <TextField label="AutoFlip ML server" value={settings.autoFlipMlServerUrl} onChange={(value) => onUpdate({ autoFlipMlServerUrl: value })} />
+        </div>
+        <NumberField label="ML weight" value={settings.autoFlipMlWeight} step={0.05} onChange={(value) => onUpdate({ autoFlipMlWeight: value })} />
+        <NumberField label="Min ML score" value={settings.autoFlipMlMinScore} step={1} onChange={(value) => onUpdate({ autoFlipMlMinScore: value })} />
+        <NumberField label="Min ML conf" value={settings.autoFlipMlMinConfidence} step={0.05} onChange={(value) => onUpdate({ autoFlipMlMinConfidence: value })} />
+        <NumberField label="MEXC catch-up" value={settings.autoFlipMexcCatchupRatio} step={0.05} onChange={(value) => onUpdate({ autoFlipMexcCatchupRatio: value })} />
+        <NumberField label="MEXC stop ratio" value={settings.autoFlipMexcStopRatio} step={0.05} onChange={(value) => onUpdate({ autoFlipMexcStopRatio: value })} />
       </div>
 
       <div className="mt-4 grid grid-cols-4 gap-3">
         <ToggleField label="Auto Flip sandbox" checked={settings.autoFlipEnabled} tone="green" onChange={(autoFlipEnabled) => onUpdate({ autoFlipEnabled })} />
+        <ToggleField label="MEXC lead-lag" checked={settings.autoFlipExecutionMode === 'MEXC_LEAD_LAG'} tone="blue" onChange={(checked) => onUpdate({ autoFlipExecutionMode: checked ? 'MEXC_LEAD_LAG' : 'CROSS_EXCHANGE_SPREAD' })} />
+        <ToggleField label="ML AutoFlip" checked={settings.autoFlipMlEnabled} tone="green" onChange={(autoFlipMlEnabled) => onUpdate({ autoFlipMlEnabled })} />
+        <ToggleField label="ML server" checked={settings.autoFlipMlUseServer} tone="blue" onChange={(autoFlipMlUseServer) => onUpdate({ autoFlipMlUseServer })} />
+        <ToggleField label="ML exploration" checked={settings.autoFlipMlExploration} tone="yellow" onChange={(autoFlipMlExploration) => onUpdate({ autoFlipMlExploration })} />
         <ToggleField label="Profit guard" checked={settings.autoFlipProfitGuardEnabled} tone="yellow" onChange={(autoFlipProfitGuardEnabled) => onUpdate({ autoFlipProfitGuardEnabled })} />
         <ToggleField label="Reject high risk" checked={settings.rejectHighRisk} tone="blue" onChange={(rejectHighRisk) => onUpdate({ rejectHighRisk })} />
         <ToggleField label="Manual fees" checked={settings.manualFeesEnabled} tone="red" onChange={(manualFeesEnabled) => onUpdate({ manualFeesEnabled })} />
@@ -435,6 +447,20 @@ function NumberField({ label, value, step, onChange }: { label: string; value: n
         value={value}
         step={step}
         onChange={(event) => onChange(Number(event.target.value))}
+        className="mt-2 h-10 w-full rounded-md border border-white/10 bg-black/20 px-3 text-sm text-slate-100 outline-none focus:border-radar-blue/50"
+      />
+    </label>
+  );
+}
+
+function TextField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="block">
+      <span className="text-xs text-slate-400">{label}</span>
+      <input
+        type="text"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
         className="mt-2 h-10 w-full rounded-md border border-white/10 bg-black/20 px-3 text-sm text-slate-100 outline-none focus:border-radar-blue/50"
       />
     </label>

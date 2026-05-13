@@ -1,1 +1,9 @@
 node_modules
+
+# Python/local runtime artifacts
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local logs
+*.log
